@@ -3,7 +3,7 @@
 [![CI](https://github.com/ZhanJN/PNote/actions/workflows/ci.yml/badge.svg)](https://github.com/ZhanJN/PNote/actions/workflows/ci.yml)
 [![release](https://img.shields.io/github/v/release/ZhanJN/PNote)](https://github.com/ZhanJN/PNote/releases/latest)
 
-> 1.65.6（2026-11-29，手机表格操作栏）· 最新 Release：[v1.65.6](https://github.com/ZhanJN/PNote/releases/tag/v1.65.6)
+> 1.66.0（2026-12-01，空行保真 / 导出 zip / 同步进度）· 最新 Release：[v1.66.0](https://github.com/ZhanJN/PNote/releases/tag/v1.66.0)
 
 一个纯局域网、无账号、无云端的极简待办 + 笔记应用。Flutter 编写，Windows 与 Android 共用一套代码，数据以「Markdown 文件 + SQLite」形式存在本地，两台设备连同一个 Wi-Fi 就能互相同步。
 
@@ -12,8 +12,8 @@ A local-first todo & note app: peer-to-peer sync over LAN, no account, no cloud,
 ## 特性
 
 - **待办**：两级分组、拖拽排序、多选、回收站、重复任务（日/周/月/年 + 自定义）、截止时间与精度（全天/精确到分钟）、提醒（单条 > 组默认 > 全局三层提前量）、逾期标红、时间切片与组视图
-- **笔记**：一篇笔记 = 磁盘上一个 `.md` 文件（同名 `.assets/` 放图片附件），Markdown 渲染、编辑即存、搜索、`[[双链]]` 与 `#标题` 锚点跳转、反向链接、大纲、字数；笔记组是「视角」不是文件夹：一篇笔记只属于一个组、组可多级嵌套与折叠、组和笔记都能置顶、组清单随同步走；块状编辑器（标题/正文/列表/待办/引用/代码/分割线/图片/表格），支持加粗斜体删除线、`==高亮==`（含五种颜色）、`:::` 居左/中/右、插入图片与笔记引用，另可切到纯 Markdown 源码模式；列表可显示正文首行摘要，多空行在预览里保留；长按可整段框选、复制、剪切。设置里可切换实验性的 appflowy_editor 内核（PEditor）：`/` 菜单插图、Ctrl+V 粘贴与拖拽图片进窗口、`[[笔记引用]]` 单击打开、围栏代码块带语言标签与着色、表格加行加列、跨块选择；磁盘格式不变，随时可切回
-- **同步**：手动一键同步，UDP 广播发现 + WebSocket 传输，全量交换 + HLC 冲突合并（后改的赢），多设备 mesh 传递，任务与笔记（含附件）都同步，删除/彻底删除会传播
+- **笔记**：一篇笔记 = 磁盘上一个 `.md` 文件（同名 `.assets/` 放图片附件），Markdown 渲染、编辑即存、搜索、`[[双链]]` 与 `#标题` 锚点跳转、反向链接、大纲、字数；笔记组是「视角」不是文件夹：一篇笔记只属于一个组、组可多级嵌套与折叠、组和笔记都能置顶、组清单随同步走；块状编辑器（标题/正文/列表/待办/引用/代码/分割线/图片/表格），支持加粗斜体删除线、`==高亮==`（含五种颜色）、`:::` 居左/中/右、插入图片与笔记引用，另可切到纯 Markdown 源码模式；列表可显示正文首行摘要，多空行在预览和编辑器里都保留（保存不会吃掉空行）；长按可整段框选、复制、剪切。设置里可切换实验性的 appflowy_editor 内核（PEditor）：`/` 菜单插图、Ctrl+V 粘贴与拖拽图片进窗口、`[[笔记引用]]` 单击打开、围栏代码块带语言标签与着色、表格加行加列、跨块选择；磁盘格式不变，随时可切回
+- **同步**：手动一键同步，UDP 广播发现 + WebSocket 传输，全量交换 + HLC 冲突合并（后改的赢），多设备 mesh 传递，任务与笔记（含附件）都同步，删除/彻底删除会传播；同步时底栏显示「正在同步笔记：发/收 第几个文件」
 - **账号名（同步分组）**：设置里给本机起个名字，**同名设备才互相同步**——用来把家里的设备和不相关的人分开；它不是注册账号，没有密码、没有服务器。另有一个内置名「公开同步」，选了就会和同一 Wi-Fi 下同样选了它的设备互相同步（界面会弹风险提示）
 - **其他**：深色/浅色/跟随系统主题、减少动效开关、备份导出/导入、Android 前台服务保活
 
@@ -47,7 +47,7 @@ lib/
     notes/                   笔记列表、编辑器、行、菜单
     trash/                   统一回收站（任务 / 笔记两页签）
     reminders/  settings/  devices/  common/
-test/                        471 条单元/组件测试
+test/                        472 条单元/组件测试
 tool/                        调试探针（发现、扫描、拨号、打包归档）
 docs/                        架构、协议、变更记录、界面截图
 ```
@@ -59,7 +59,7 @@ docs/                        架构、协议、变更记录、界面截图
 
 ```bash
 flutter pub get
-flutter test                 # 471 条
+flutter test                 # 472 条
 flutter analyze
 flutter build windows --release
 flutter build apk --release --target-platform android-arm64
