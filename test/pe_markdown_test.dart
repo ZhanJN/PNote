@@ -6,6 +6,12 @@ import 'package:pnote/notes/pe_markdown.dart';
 
 void main() {
   group('PEditor Markdown 往返（1.64 地基）', () {
+    test('空行数保真（1.66）', () {
+      const source = '甲段\n\n乙段\n\n\n丙段';
+      final doc = peDocumentFromMarkdown(source);
+      expect(peMarkdownFromDocument(doc), source);
+    });
+
     test('标题与段落', () {
       final doc = peDocumentFromMarkdown('# 标题\n\n正文一段');
       final out = peMarkdownFromDocument(doc);
@@ -237,8 +243,9 @@ void main() {
     test('代码块前后的普通段落照旧', () {
       const source = '前一段\n\n```python\nprint(1)\n```\n\n后一段';
       final doc = peDocumentFromMarkdown(source);
-      expect(doc.root.children.length, 3);
-      expect(doc.root.children[1].type, PnoteCodeBlockKeys.type);
+      // 两处空行各转成一个空段落（1.66 空行保真）。
+      expect(doc.root.children.length, 5);
+      expect(doc.root.children[2].type, PnoteCodeBlockKeys.type);
       final out = peMarkdownFromDocument(doc);
       expect(out, contains('前一段'));
       expect(out, contains('```python'));

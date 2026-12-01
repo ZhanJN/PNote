@@ -41,6 +41,7 @@ Future<List<SyncResult>> syncMesh({
   NotesChannel? notes,
   int maxPasses = kMeshMaxPasses,
   String account = kDefaultAccount,
+  NoteProgressCallback? onNoteProgress,
 }) async {
   final known = <String, Peer>{};
   final best = <String, SyncResult>{};
@@ -55,6 +56,7 @@ Future<List<SyncResult>> syncMesh({
         peer: peer,
         notes: notes,
         account: account,
+        onNoteProgress: onNoteProgress,
       );
       final prev = best[key];
       // 每台只保留「最能代表这一趟」的那次：优先第一次成功的。
@@ -107,6 +109,7 @@ Future<List<SyncResult>> syncWithPeers({
   NotesChannel? notes,
   int? passes,
   String account = kDefaultAccount,
+  NoteProgressCallback? onNoteProgress,
 }) {
   return syncMesh(
     dao: dao,
@@ -114,6 +117,7 @@ Future<List<SyncResult>> syncWithPeers({
     notes: notes,
     maxPasses: passes ?? kMeshMaxPasses,
     account: account,
+    onNoteProgress: onNoteProgress,
     collectPeers: (pass) async => pass == 0 ? peers : const <Peer>[],
   );
 }
@@ -129,6 +133,7 @@ Future<SyncResult> exchangeWithDao({
   required Peer peer,
   NotesChannel? notes,
   String account = kDefaultAccount,
+  NoteProgressCallback? onNoteProgress,
 }) async {
   final SyncExchange exchange;
   try {
@@ -137,6 +142,7 @@ Future<SyncResult> exchangeWithDao({
       local: await dao.exportState(deviceName: deviceName),
       notes: notes,
       account: account,
+      onNoteProgress: onNoteProgress,
     );
   } on TimeoutException catch (e) {
     return SyncResult.failed(SyncFailure.timeout, detail: e.message);

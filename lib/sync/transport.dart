@@ -268,12 +268,36 @@ class SyncExchange {
   final NotesApplyReport? notes;
 }
 
+/// 笔记附件的传输进度（1.66）：大附件要几秒，界面上给个「发到第几个」的提示。
+///
+/// [phase] 是 `sending`（我正在把对端缺的发过去）或 `receiving`（我在收自己要的），
+/// [done] / [total] 都是**文件个数**，比字节数更好理解。
+class NoteTransferProgress {
+  const NoteTransferProgress({
+    required this.phase,
+    required this.done,
+    required this.total,
+  });
+
+  final String phase;
+  final int done;
+  final int total;
+
+  bool get isSending => phase == 'sending';
+
+  /// 例：`发 3/12 个文件`。
+  String get label => '${isSending ? '发' : '收'} $done/$total 个文件';
+}
+
+typedef NoteProgressCallback = void Function(NoteTransferProgress progress);
+
 /// 客户端：拨号到对端，互换任务与笔记。
 Future<SyncExchange> exchangeWithPeerFull({
   required Peer peer,
   required SyncState local,
   NotesChannel? notes,
   String account = kDefaultAccount,
+  NoteProgressCallback? onNoteProgress,
 }) async {
   final url = 'ws://${peer.host}:${peer.port}/';
   final socket = await WebSocket.connect(url).timeout(kConnectTimeout);
@@ -309,8 +333,14 @@ Future<SyncExchange> exchangeWithPeerFull({
       // 2. 算「我需要什么」，并把对端要的东西发过去。
       final myWant = mine!.wantFrom(remoteNotes);
       final forPeer = await channel.read(first.want);
+      final sendTotal = forPeer.length;
+      var sent = 0;
       for (final chunk in chunkBlobs(forPeer)) {
         socket.add(encodeBlobs(chunk));
+        sent += chunk.length;
+        onNoteProgress?.call(
+          NoteTransferProgress(phase: 'sending', done: sent, total: sendTotal),
+        );
       }
       socket.add(encodeBlobsDone(
         want: myWant,
@@ -319,11 +349,20 @@ Future<SyncExchange> exchangeWithPeerFull({
 
       // 3. 收对端发来的内容，直到它说「发完了」。
       final incoming = <NoteBlob>[];
+      final recvTotal = myWant.length;
       while (true) {
         if (!await next()) throw const SocketException('对端没有把笔记发完');
         final type = frameType(frames.current);
         if (type == kTypeBlobs) {
-          incoming.addAll(decodeBlobs(frames.current));
+          final got = decodeBlobs(frames.current);
+          incoming.addAll(got);
+          onNoteProgress?.call(
+            NoteTransferProgress(
+              phase: 'receiving',
+              done: incoming.length,
+              total: recvTotal,
+            ),
+          );
           continue;
         }
         if (type == kTypeBlobsDone) break;

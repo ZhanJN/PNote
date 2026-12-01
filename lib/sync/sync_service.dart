@@ -79,6 +79,24 @@ class SyncService {
   final StreamController<List<Peer>> _peers =
       StreamController<List<Peer>>.broadcast();
 
+  /// 1.66：笔记附件传输进度（界面上显示「发 3/12 个文件」）。空闲时为 null。
+  ///
+  /// 用流而不是 ValueNotifier：同步层是纯 Dart，不能 import Flutter。
+  final StreamController<NoteTransferProgress?> _noteProgress =
+      StreamController<NoteTransferProgress?>.broadcast();
+  NoteTransferProgress? _lastNoteProgress;
+
+  /// 最近一次的传输进度（没有正在传的时候是 null）。
+  NoteTransferProgress? get currentNoteProgress => _lastNoteProgress;
+
+  /// 传输进度变化时推一次（传完推 null）。
+  Stream<NoteTransferProgress?> get noteProgress => _noteProgress.stream;
+
+  void _reportNoteProgress(NoteTransferProgress? progress) {
+    _lastNoteProgress = progress;
+    if (!_noteProgress.isClosed) _noteProgress.add(progress);
+  }
+
   /// 别人拨号过来、合并完成时推一次。
   Stream<SyncApplied> get applied => _applied.stream;
 
@@ -192,6 +210,7 @@ class SyncService {
         deviceName: deviceName,
         notes: notes,
         account: account,
+        onNoteProgress: _reportNoteProgress,
         collectPeers: (pass) => _collectPeers(pass, discoveryWait),
       );
       if (results.isEmpty) {
@@ -209,6 +228,7 @@ class SyncService {
       return SyncBatch(results);
     } finally {
       _syncing = false;
+      _reportNoteProgress(null);
     }
   }
 
@@ -297,5 +317,6 @@ class SyncService {
     _started = false;
     await _applied.close();
     await _peers.close();
+    await _noteProgress.close();
   }
 }

@@ -4,12 +4,13 @@ import 'pe_code_block.dart';
 
 /// 1.64 PEditor 地基：Markdown 与 appflowy_editor 文档之间的转换。
 ///
-/// 转换器主体由 appflowy_editor 提供；这里补四样上游缺的东西：
+/// 转换器主体由 appflowy_editor 提供；这里补五样上游缺的东西：
 /// 1. fenced code block 解码成代码块节点（上游 `pre` 节点会被丢掉，见
 ///    [PeCodeBlockParser]）；
 /// 2. 有序列表编号（上游每项都导出 `1.`，这里按连续列表重新编号）；
 /// 3. 图片：旧内核写法 `![[素材名]]` 与编辑器图片节点互转（1.65）；
-/// 4. 笔记引用：`[[名字]]` 与带 `href` 的文字互转（1.65）。
+/// 4. 笔记引用：`[[名字]]` 与带 `href` 的文字互转（1.65）；
+/// 5. 空行保真：读写时把「块与块之间的空行」记成空段落节点（1.66）。
 ///
 /// 图片不做数据迁移，磁盘上永远是 `![[素材名]]`。进编辑器时临时编码成
 /// `![](pnote:素材名)` 让上游解析成图片节点，再把节点地址换成素材的绝对路径
@@ -21,12 +22,14 @@ Document peDocumentFromMarkdown(
   if (source.trim().isEmpty) {
     return Document.blank(withInitialText: true);
   }
+  final prepared = _protectIndentedParagraphs(_encodeImageRefs(source));
   Document document;
   try {
     document = markdownToDocument(
-      _protectIndentedParagraphs(_encodeImageRefs(source)),
+      prepared,
       markdownParsers: const [PeCodeBlockParser()],
     );
+    document = _withBlankLines(document, prepared);
   } catch (_) {
     document = Document(
       root: Node(
@@ -66,6 +69,86 @@ String peMarkdownFromDocument(Document document) {
 final RegExp _structuralLine = RegExp(
   r'^[ \t]*(?:[-*+][ \t]|\d+[.)][ \t]|>|\||```)',
 );
+
+/// 把单个块导出成 Markdown 行，用来在源文件里定位它（空行保真用）。
+/// 注意用 [Node.copyWith] 复制一份再编码：Node 的构造函数会把传进去的节点
+/// 从原来的父子链表里摘下来，直接编码会掏空原文档。
+List<String> _markdownLinesOf(Node node) {
+  try {
+    final single = Document(
+      root: Node(type: 'page', children: [node.copyWith()]),
+    );
+    final lines = documentToMarkdown(single).split('\n');
+    while (lines.isNotEmpty && lines.last.trim().isEmpty) {
+      lines.removeLast();
+    }
+    return lines;
+  } catch (_) {
+    return [(node.delta?.toPlainText() ?? '').split('\n').first];
+  }
+}
+
+/// 两个「块首行」是否同一行。上游导出的列表符号是 `*`，用户文件里常写 `-`，
+/// 所以先剥掉结构前缀再比；表格行则忽略空格。
+bool _sameBlockStart(String sourceLine, String encodedLine) {
+  var a = sourceLine.trimRight();
+  var b = encodedLine.trimRight();
+  if (a.startsWith('|') && b.startsWith('|')) {
+    return a.replaceAll(' ', '') == b.replaceAll(' ', '');
+  }
+  final prefix = RegExp(r'^(?:[-*+][ \t]+|\d+[.)][ \t]+|>[ \t]?|#{1,6}[ \t]+)');
+  a = a.replaceFirst(prefix, '');
+  b = b.replaceFirst(prefix, '');
+  return a.trim() == b.trim();
+}
+
+/// 1.66：空行保真。上游解析时会把连续空行当分隔符吃掉，导出时每两块之间最多
+/// 只剩一个空行（由 [_ensureBlockSpacing] 补）。用户手动排版的空行（例如段落
+/// 之间隔两行）在打开再保存后就丢了。
+///
+/// 做法：解析出的每个顶层块，都能在源文本里按顺序找到它的第一行。把两块之间
+/// 的空行数记下来，转成同样多的**空段落节点**——空段落导出时正好是一行空行。
+/// 块顺序与源文本一致，找不到就跳过（保持上游默认）。
+Document _withBlankLines(Document document, String source) {
+  final children = document.root.children.toList();
+  if (children.length < 2) {
+    return document;
+  }
+  final lines = source.split('\n');
+  final rebuilt = <Node>[];
+  var cursor = 0;
+  for (final child in children) {
+    final block = _markdownLinesOf(child);
+    if (block.isEmpty) {
+      rebuilt.add(child);
+      continue;
+    }
+    final first = block.first.trimRight();
+    var i = cursor;
+    var blanks = 0;
+    while (i < lines.length && lines[i].trim().isEmpty) {
+      blanks++;
+      i++;
+    }
+    if (i < lines.length && _sameBlockStart(lines[i], first)) {
+      for (var b = 0; b < blanks && b < 20; b++) {
+        rebuilt.add(paragraphNode());
+      }
+      cursor = i + block.length;
+    }
+    rebuilt.add(child);
+  }
+  if (rebuilt.length == children.length) {
+    return document;
+  }
+  return Document(
+    root: Node(
+      type: document.root.type,
+      attributes: document.root.attributes,
+      children: rebuilt,
+    ),
+  );
+}
 
 String _ensureBlockSpacing(String markdown) {
   if (markdown.trim().isEmpty) {

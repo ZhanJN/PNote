@@ -11,6 +11,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'package:pnote/app_version.dart';
 import 'package:pnote/data/task_dao.dart';
+import 'package:pnote/notes/notes_export.dart';
 import 'package:pnote/notes/notes_paths.dart';
 import 'package:pnote/sync/account.dart';
 import 'package:pnote/sync/sync_service.dart';
@@ -143,6 +144,8 @@ class SettingsPage extends StatelessWidget {
             child: Column(
               children: [
                 const _NotesLibraryTile(),
+                const Divider(height: 1),
+                const _ExportNotesTile(),
                 const Divider(height: 1),
                 _NoteListPreviewTile(dao: controller.dao),
                 const Divider(height: 1),
@@ -390,8 +393,71 @@ class _NotesLibraryTileState extends State<_NotesLibraryTile> {
   }
 }
 
-/// 账号行（1.51）：显示当前名字，点开改。
+/// 导出笔记库（1.66）：整个库打成一个 zip，换机、备份、发给别人看都行。
 ///
+/// 打包本身是磁盘 IO，数量大时要几秒，按钮上显示「正在打包…」，避免用户
+/// 以为没点到又点一次。
+class _ExportNotesTile extends StatefulWidget {
+  const _ExportNotesTile();
+
+  @override
+  State<_ExportNotesTile> createState() => _ExportNotesTileState();
+}
+
+class _ExportNotesTileState extends State<_ExportNotesTile> {
+  bool _busy = false;
+
+  Future<void> _export() async {
+    setState(() => _busy = true);
+    try {
+      final file = await exportNotesZip();
+      if (!mounted) return;
+      await showDialog<void>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('笔记库已导出'),
+          content: Text('整个笔记库打成了一个 zip：\n\n${file.path}'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(),
+              child: const Text('好'),
+            ),
+          ],
+        ),
+      );
+    } on Object catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+        ..clearSnackBars()
+        ..showSnackBar(SnackBar(content: Text('导出失败：$e')));
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ListTile(
+      leading: const Icon(Icons.archive_outlined),
+      title: const Text('导出笔记库（zip）'),
+      subtitle: Text(
+        _busy ? '正在打包…' : '把全部笔记和素材打包成一个 zip，换机或备份用',
+        maxLines: 2,
+        overflow: TextOverflow.ellipsis,
+      ),
+      trailing: _busy
+          ? const SizedBox(
+              width: 18,
+              height: 18,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            )
+          : const Icon(Icons.file_download_outlined),
+      onTap: _busy ? null : _export,
+    );
+  }
+}
+
+/// 账号行（1.51）：显示当前名字，点开改。///
 /// 名字只存本机 meta；改完立刻让 [SyncService] 用新名字广播，
 /// 不用重启 App —— 否则用户改完还要重开才生效，很容易以为没改成功。
 class _AccountTile extends StatefulWidget {

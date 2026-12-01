@@ -7,6 +7,7 @@ import 'package:pnote/data/task_dao.dart';
 import 'package:pnote/notes/notes_store.dart';
 import 'package:pnote/sync/peer.dart';
 import 'package:pnote/sync/sync_service.dart';
+import 'package:pnote/sync/transport.dart' show NoteTransferProgress;
 import 'package:pnote/ui/devices/devices_page.dart';
 import 'package:pnote/ui/notes/notes_view.dart';
 import 'package:pnote/ui/trash/trash_page.dart';
@@ -56,6 +57,7 @@ class _HomePageState extends State<HomePage>
   int _noteCount = 0;
   bool _busy = false;
   bool _syncing = false;
+  NoteTransferProgress? _noteProgress;
   StreamSubscription<List<Peer>>? _peerSub;
   StreamSubscription<SyncApplied>? _appliedSub;
 
@@ -238,13 +240,23 @@ class _HomePageState extends State<HomePage>
     final sync = widget.sync;
     if (sync == null || _syncing) return;
     setState(() => _syncing = true);
+    StreamSubscription<NoteTransferProgress?>? progressSub;
+    progressSub = sync.noteProgress.listen((progress) {
+      if (mounted) setState(() => _noteProgress = progress);
+    });
     try {
       final batch = await sync.syncNow();
       await _tasksKey.currentState?.reload();
       await _notesKey.currentState?.reload();
       _toast(batch.message);
     } finally {
-      if (mounted) setState(() => _syncing = false);
+      await progressSub.cancel();
+      if (mounted) {
+        setState(() {
+          _syncing = false;
+          _noteProgress = null;
+        });
+      }
     }
   }
 
@@ -379,7 +391,9 @@ class _HomePageState extends State<HomePage>
               const SizedBox(width: 12),
               Expanded(
                 child: Text(
-                  _countLabel(),
+                  _noteProgress != null
+                      ? '正在同步笔记：${_noteProgress!.label}'
+                      : _countLabel(),
                   style: Theme.of(context).textTheme.bodySmall,
                 ),
               ),

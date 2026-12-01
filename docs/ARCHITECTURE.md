@@ -54,9 +54,10 @@ platform/    平台能力：通知、路径、设备名
 - 组：库根 `.groups.json`（v3）记录组名、颜色、折叠、上下顺序、父组与置顶；一篇笔记只属于一个组（`assign`），组可多级嵌套，组本身也能置顶。组清单**随笔记同步**（整文件按 HLC 后写者胜）。
 - 顺序：手动顺序存 `.groups.json` 的 `order`（按组或未分组）；时间排序（创建/修改 ↑↓）只影响当前显示，切回「手动」即恢复，绝不写盘覆盖手排顺序。
 - 同步状态：`.sync.json` 存每个文件的 `{hlc, sha, size}` 与彻底删除记录；`.purge.json` 是「文件层 → 同步层」的暂存队列（文件层不知道 HLC 的细节）。
-- 附件：单文件 ≤ 32 MB 才同步，按 1 MB 分块走 base64 帧。
+- 附件：单文件 ≤ 32 MB 才同步，按 1 MB 分块走 base64 帧；传输时 `SyncService.noteProgress` 推「发/收 第几个文件」的进度给底栏（1.66）。
 - 编辑器（legacy，默认）：`markdown_blocks.dart` 把正文解析成 13 种块，`block_editor.dart` 每块一个 TextField（所以跨段操作靠整段框选）；预览仍用 AST。
-- 编辑器（PEditor，1.64 起实验）：appflowy_editor 6.2.0 的 fork 在 `third_party/appflowy_editor`；`lib/notes/pe_markdown.dart` 做 Markdown⇄Document，`lib/ui/notes/pe_editor.dart` 做输入与 120 ms 防抖保存；设置项 `editor_kernel` 在 legacy / pe 之间切换，默认 legacy。1.65.2 起的补充：`lib/notes/pe_code_block.dart` 把围栏解析成原生 `code` 块，`lib/notes/pnote_code_highlight.dart` 手写语法着色，`lib/ui/notes/pnote_code_block.dart` 是带语言标签与编辑弹窗的块组件；`[[名字]]` 与 `[名字](pnote:note:…)` 在内存里互转，磁盘仍写 `[[名字]]`。
+- 编辑器（PEditor，1.64 起实验）：appflowy_editor 6.2.0 的 fork 在 `third_party/appflowy_editor`；`lib/notes/pe_markdown.dart` 做 Markdown⇄Document，`lib/ui/notes/pe_editor.dart` 做输入与 120 ms 防抖保存；设置项 `editor_kernel` 在 legacy / pe 之间切换，默认 legacy。1.65 起补齐：图片（`/` 菜单、工具条、Ctrl+V、拖拽；磁盘仍是 `![[素材名]]`，内存里编码成 `pnote:` 再换绝对路径交给 `Image.file`）、`[[名字]]` 引用（内存里用 `[名字](pnote:note:…)` 承载 href，单击打开那篇笔记）、代码块（`pe_code_block.dart` / `pnote_code_highlight.dart` / `pnote_code_block.dart`）、表格（上游表格组件 + 1.65.6 的 `pnote_table_bar.dart` 在编辑态常驻加行/加列/删行/删列）。1.65.3 起把行首 4 空格缩进先换成不换行空格再解析（否则会被当成缩进代码块）；1.66 起空行保真——导入时把块间空行记成空段落节点，导出时原样还原空行数。
+- 导出：`lib/notes/notes_export.dart` 用 `ZipFileEncoder` 把整个笔记库（含素材与分组，跳过 `.trash`）流式打成一个 zip，目标默认放在笔记库上一级目录。
 
 ## 关键不变量
 
