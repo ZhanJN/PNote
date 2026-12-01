@@ -27,3 +27,19 @@ set FLUTTER_HOME=E:\flutter
 set ANDROID_HOME=E:\Android\Sdk
 build-android.bat
 ```
+
+## 本机专属的 Gradle 开关
+
+`android/gradle.properties` 是提交进仓库的，所有人（包括 GitHub Actions 的 Linux
+构建）共用，**不要往里写本机路径**。确实需要在某台机器上覆盖 Gradle 属性时，写到
+`GRADLE_USER_HOME/gradle.properties`（默认 `%USERPROFILE%\.gradle\gradle.properties`），
+那里不进 git。例如 Windows 上 aapt2 落在低完整性目录、构建报
+`Custom AAPT2 location does not point to an AAPT2 executable` 时：
+
+```properties
+android.aapt2FromMavenOverride=C:/AndroidSdk/build-tools/36.0.0/aapt2.exe
+```
+
+> 1.66.0 之前这行误留在仓库里，导致 GitHub Actions 的 Linux 构建直接失败；
+> 现在仓库版本只有注释，实际覆盖放本机 Gradle 家目录。
+
