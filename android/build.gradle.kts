@@ -1,8 +1,18 @@
 allprojects {
     repositories {
-        // 国内镜像：阿里云，放在官方仓库前面，避免访问 google() 超时
-        maven { url = uri("https://maven.aliyun.com/repository/google") }
-        maven { url = uri("https://maven.aliyun.com/repository/public") }
+        // 同 settings.gradle.kts：默认官方仓库，local.properties 里写
+        // pnote.maven.mirror=aliyun 才启用国内镜像（CI 上不要开）。
+        val mirror =
+            run {
+                val properties = java.util.Properties()
+                val f = rootProject.file("local.properties")
+                if (f.exists()) f.inputStream().use { properties.load(it) }
+                properties.getProperty("pnote.maven.mirror") ?: System.getenv("PNOTE_MAVEN_MIRROR")
+            }
+        if (mirror == "aliyun") {
+            maven { url = uri("https://maven.aliyun.com/repository/google") }
+            maven { url = uri("https://maven.aliyun.com/repository/public") }
+        }
         google()
         mavenCentral()
     }
