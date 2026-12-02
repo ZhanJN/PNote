@@ -15,7 +15,7 @@ PNote 的编辑器内核依赖两个被我们「整包放进仓库」的第三�
 
 ## appflowy_editor 6.2.0 改了什么
 
-对照 `~/.pub-cache/hosted/pub.dev/appflowy_editor-6.2.0`，只有 **1 个文件**不同：
+对照 `~/.pub-cache/hosted/pub.dev/appflowy_editor-6.2.0`，有 **3 个文件**不同：
 
 ### `lib/src/editor/block_component/table_block_component/table_block_component.dart`
 
@@ -31,6 +31,60 @@ export 'table_action.dart' show TableActions;
 原因：`TableActions.add/delete` 只在包内的 `table_view.dart` 里用，`lib/appflowy_editor.dart`
 没有导出它；我们的 `lib/ui/notes/pnote_table_bar.dart` 需要在表格下方画按钮。
 
+### lib/src/editor/block_component/image_block_component/resizable_image.dart
+
+在图片区域最后加两个可见把手（1.66.1）：原来的左右 5px 拖拽条是透明的，鼠标
+停在图片上时用户根本看不到可以拖。
+
+`dart
+if (widget.editable && onFocus) ...[
+  _buildHandle(left: 3),
+  _buildHandle(right: 3),
+],
+
+Widget _buildHandle({double? left, double? right}) {
+  return Positioned(
+    left: left,
+    right: right,
+    top: 0,
+    bottom: 0,
+    child: IgnorePointer(
+      child: Center(
+        child: Container(
+          width: 6,
+          height: 36,
+          decoration: BoxDecoration(
+            color: const Color(0x2E000000),
+            borderRadius: BorderRadius.circular(3),
+          ),
+        ),
+      ),
+    ),
+  );
+}
+`
+
+IgnorePointer 是必须的：手势仍由原来的 5px 手势条接管，这里只画视觉。
+
+### lib/src/editor/editor_component/service/selection/mobile_selection_service.dart
+
+_onLongPressStartAndroid 里把「按词边界选一个词」改成「选中整块」（1.66.1）：
+
+`dart
+// PNote 1.66.1：手机长按先选中整块，继续拖动时由
+// _onLongPressUpdateAndroid 跨块扩选。
+final text = node.delta?.toPlainText() ?? '';
+selection = text.isEmpty
+    ? null
+    : Selection.single(
+        path: node.path,
+        startOffset: 0,
+        endOffset: text.length,
+      );
+`
+
+原因：手机上按词选中的最小单位太小，选一段要拖很久；整块起步更接近
+「先框住这一段，再往后带」。这两处不改上游其它逻辑，升级时照抄即可。
 ## keyboard_height_plugin 0.1.5 改了什么
 
 对照 pub 缓存里的 0.1.5，**3 个文件**被改（`example/` 与 `test/` 没拷进来，共 12 个文件）。

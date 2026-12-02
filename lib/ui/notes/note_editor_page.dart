@@ -167,6 +167,19 @@ class _NoteEditorPageState extends State<NoteEditorPage> {
     _blockKey.currentState?.flush();
   }
 
+  /// 1.66.1：撤销 / 重做（只有 PE 内核有）。
+  void _undo() {
+    _peController.undo();
+    _flushEditor();
+    _onChanged();
+  }
+
+  void _redo() {
+    _peController.redo();
+    _flushEditor();
+    _onChanged();
+  }
+
   Future<void> _save() async {
     // 1.63：保存/切模式前先把编辑器里还没回写的输入提交，避免吞行。
     if (!_source && !_preview) {
@@ -642,6 +655,23 @@ class _NoteEditorPageState extends State<NoteEditorPage> {
             ),
           ),
           actions: [
+            // 1.66.1：撤销 / 重做（只在 PE 编辑态显示）。手机窄屏上挤不下，
+            // 手机端由编辑器工具条提供同样的按钮。
+            if (editorKernel.value == kEditorKernelPe &&
+                !_preview &&
+                !_source &&
+                MediaQuery.sizeOf(context).width >= 720) ...[
+              IconButton(
+                tooltip: '撤销（Ctrl+Z）',
+                onPressed: _undo,
+                icon: const Icon(Icons.undo),
+              ),
+              IconButton(
+                tooltip: '重做（Ctrl+Y）',
+                onPressed: _redo,
+                icon: const Icon(Icons.redo),
+              ),
+            ],
             IconButton(
               tooltip: '大纲（跳到标题）',
               onPressed: _showOutline,

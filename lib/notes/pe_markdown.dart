@@ -55,20 +55,14 @@ String peMarkdownFromDocument(Document document) {
         .join('\n')
         .trimRight();
   }
+  // 1.66.1：不再在导出时「补空行」。空行只由源文件里真实存在的空行决定
+  // （解析时由 [_withBlankLines] 记成空段落、导出时空段落正好还原一行）。
+  // 以前这里会在每两个散行之间强插一行空行，下次打开又被物化成空段落，
+  // 于是「按一次回车」保存后就多出一个空行（用户 2026-12-02 的反馈）。
   return renumberOrderedLists(
-    _ensureBlockSpacing(
-      _restoreIndentedParagraphs(_decodeImageRefs(_decodeNoteRefs(text))),
-    ),
+    _restoreIndentedParagraphs(_decodeImageRefs(_decodeNoteRefs(text))),
   );
 }
-
-/// 上游 encoder 各块之间只拼一个 `\n`，Markdown 里的空行会被吃掉——用户打开
-/// 再保存一次，段落就全挤在一起了。这里在导出时把「块与块之间」的空行补回来：
-/// 只在**普通段落 / 标题**这类「散行」前补空行，列表、表格、引用、围栏内部的
-/// 行保持紧凑，避免把结构改坏。
-final RegExp _structuralLine = RegExp(
-  r'^[ \t]*(?:[-*+][ \t]|\d+[.)][ \t]|>|\||```)',
-);
 
 /// 把单个块导出成 Markdown 行，用来在源文件里定位它（空行保真用）。
 /// 注意用 [Node.copyWith] 复制一份再编码：Node 的构造函数会把传进去的节点
@@ -102,9 +96,8 @@ bool _sameBlockStart(String sourceLine, String encodedLine) {
   return a.trim() == b.trim();
 }
 
-/// 1.66：空行保真。上游解析时会把连续空行当分隔符吃掉，导出时每两块之间最多
-/// 只剩一个空行（由 [_ensureBlockSpacing] 补）。用户手动排版的空行（例如段落
-/// 之间隔两行）在打开再保存后就丢了。
+/// 1.66：空行保真。上游解析时会把连续空行当分隔符吃掉。用户手动排版的空行
+/// （例如段落之间隔两行）在打开再保存后就丢了。
 ///
 /// 做法：解析出的每个顶层块，都能在源文本里按顺序找到它的第一行。把两块之间
 /// 的空行数记下来，转成同样多的**空段落节点**——空段落导出时正好是一行空行。
@@ -148,32 +141,6 @@ Document _withBlankLines(Document document, String source) {
       children: rebuilt,
     ),
   );
-}
-
-String _ensureBlockSpacing(String markdown) {
-  if (markdown.trim().isEmpty) {
-    return markdown;
-  }
-  final lines = markdown.split('\n');
-  final out = <String>[];
-  var inFence = false;
-  for (var i = 0; i < lines.length; i++) {
-    final line = lines[i];
-    final isFence = line.trimLeft().startsWith('```');
-    final inFenceBefore = inFence;
-    if (isFence) {
-      inFence = !inFence;
-    }
-    final structural = inFenceBefore ||
-        isFence ||
-        line.trim().isEmpty ||
-        _structuralLine.hasMatch(line);
-    if (i > 0 && out.isNotEmpty && out.last.trim().isNotEmpty && !structural) {
-      out.add('');
-    }
-    out.add(line);
-  }
-  return out.join('\n');
 }
 
 /// 中文笔记里很常见「首行缩进四个空格」——按 CommonMark 那是**缩进代码块**，

@@ -47,6 +47,15 @@ class PeEditorController {
 
   /// 把编辑器里还没回写的输入转成 Markdown；没有编辑器时返回 null。
   String? flush() => _state?.flush();
+
+  /// 1.66.1：撤销 / 重做（上游 undoManager 自带 200 步栈）。
+  bool get canUndo => _state?.canUndo ?? false;
+
+  bool get canRedo => _state?.canRedo ?? false;
+
+  void undo() => _state?.undo();
+
+  void redo() => _state?.redo();
 }
 
 /// PNote 的新编辑器内核：appflowy_editor（fork 在 third_party/）。
@@ -250,6 +259,27 @@ class PEditorState extends State<PEditor> {
       widget.onChanged(markdown);
     }
     return markdown;
+  }
+
+  /// 1.66.1：撤销 / 重做。栈由上游 `UndoManager` 维护（默认 200 步）。
+  bool get canUndo => _editorState.undoManager.undoStack.isNonEmpty;
+
+  bool get canRedo => _editorState.undoManager.redoStack.isNonEmpty;
+
+  void undo() {
+    if (!canUndo) {
+      return;
+    }
+    _editorState.undoManager.undo();
+    setState(() {});
+  }
+
+  void redo() {
+    if (!canRedo) {
+      return;
+    }
+    _editorState.undoManager.redo();
+    setState(() {});
   }
 
   /// 1.65：把已导入的素材插到光标处，并在图片后留一个空段落。
@@ -754,6 +784,24 @@ class PEditorState extends State<PEditor> {
           mainAxisSize: MainAxisSize.min,
           children: [
             _imageMenuButton(
+              Icons.format_align_left,
+              '图片靠左',
+              scheme.onSurfaceVariant,
+              () => _setImageAlign(node, 'left'),
+            ),
+            _imageMenuButton(
+              Icons.format_align_center,
+              '图片居中',
+              scheme.onSurfaceVariant,
+              () => _setImageAlign(node, 'center'),
+            ),
+            _imageMenuButton(
+              Icons.format_align_right,
+              '图片靠右',
+              scheme.onSurfaceVariant,
+              () => _setImageAlign(node, 'right'),
+            ),
+            _imageMenuButton(
               Icons.swap_horiz,
               '替换图片',
               scheme.onSurfaceVariant,
@@ -784,6 +832,17 @@ class PEditorState extends State<PEditor> {
       visualDensity: VisualDensity.compact,
       onPressed: onPressed,
     );
+  }
+
+  /// 1.66.1：设置图片对齐（left / center / right），与 Markdown 无冲突——
+  /// 对齐只存在 attributes 里，导出时不写进文件（和上游行为一致）。
+  Future<void> _setImageAlign(Node node, String align) async {
+    if (widget.readOnly) {
+      return;
+    }
+    final transaction = _editorState.transaction
+      ..updateNode(node, {ImageBlockKeys.align: align});
+    await _editorState.apply(transaction);
   }
 
   Future<void> _replaceImage(Node node) async {
@@ -939,6 +998,101 @@ class PEditorState extends State<PEditor> {
     );
   }
 
+  /// 1.66.1：块拖拽排序。
+  ///
+  /// 只在编辑态挂（只读时 `blockWrapper` 为 null）；只允许同层级（根）拖动，
+  /// 避免把子块拖出表格或列表。松手时把被拖的块移到目标块前面。
+  Widget _wrapBlock(
+    BuildContext context, {
+    required Node node,
+    required Widget child,
+  }) {
+    if (node.path.length != 1) {
+      return child;
+    }
+    final scheme = Theme.of(context).colorScheme;
+    return DragTarget<Node>(
+      onWillAcceptWithDetails: (details) =>
+          details.data.path != node.path && details.data.path.length == 1,
+      onAcceptWithDetails: (details) => unawaited(_moveBlock(details.data, node)),
+      builder: (context, candidates, rejects) {
+        final highlighted = candidates.isNotEmpty;
+        return Container(
+          decoration: highlighted
+              ? BoxDecoration(
+                  border: Border(
+                    top: BorderSide(color: scheme.primary, width: 2),
+                  ),
+                )
+              : null,
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Draggable<Node>(
+                data: node,
+                feedback: Material(
+                  color: Colors.transparent,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 4,
+                    ),
+                    decoration: BoxDecoration(
+                      color: scheme.surfaceContainerHigh,
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: Text(
+                      _blockPreview(node),
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+                ),
+                childWhenDragging: const SizedBox(width: 20),
+                child: MouseRegion(
+                  cursor: SystemMouseCursors.grab,
+                  child: Padding(
+                    padding: const EdgeInsets.only(top: 6, right: 4),
+                    child: Icon(
+                      Icons.drag_indicator,
+                      size: 16,
+                      color: scheme.onSurfaceVariant.withValues(alpha: 0.55),
+                    ),
+                  ),
+                ),
+              ),
+              Expanded(child: child),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  String _blockPreview(Node node) {
+    final text = (node.delta?.toPlainText() ?? '').trim();
+    if (text.isEmpty) {
+      return '块';
+    }
+    return text.length > 20 ? '${text.substring(0, 20)}…' : text;
+  }
+
+  Future<void> _moveBlock(Node dragged, Node target) async {
+    final from = dragged.path.first;
+    final to = target.path.first;
+    final dest = from < to ? to - 1 : to;
+    if (dest == from) {
+      return;
+    }
+    final transaction = _editorState.transaction..moveNode([dest], dragged);
+    await _editorState.apply(transaction);
+    if (mounted) {
+      flush();
+    }
+  }
+
   @override
   void dispose() {
     _debounce?.cancel();
@@ -968,6 +1122,8 @@ class PEditorState extends State<PEditor> {
       characterShortcutEvents: _characterShortcuts(theme),
       commandShortcutEvents: _commandShortcuts(),
       blockComponentBuilders: _blockBuilders(),
+      // 1.66.1：编辑态给每个块加一个拖拽手柄，防止手滑时也能用「上移/下移」。
+      blockWrapper: widget.readOnly ? null : _wrapBlock,
     );
     // 图片块在没有 width 属性时按 `MediaQuery.size.width` 铺满，而编辑区两侧
     // 还有内边距——直接铺满会画到编辑区外面（手机上尤其明显，选中图片时的
@@ -1025,6 +1181,7 @@ class PEditorState extends State<PEditor> {
   }
 
   List<MobileToolbarItem> _mobileToolbarItems() {
+    final image = _imageNodeUnderSelection();
     return [
       blocksMobileToolbarItem,
       textDecorationMobileToolbarItem,
@@ -1039,7 +1196,84 @@ class PEditorState extends State<PEditor> {
       if (widget.onPickLink != null) _noteLinkMobileToolbarItem(),
       if (!widget.readOnly) _codeBlockMobileToolbarItem(),
       if (!widget.readOnly) _tableMobileToolbarItem(),
+      // 1.66.1：撤销 / 重做（手机上没有 Ctrl+Z）
+      if (!widget.readOnly) _undoToolbarItem(),
+      if (!widget.readOnly) _redoToolbarItem(),
+      // 1.66.1：手机没有悬停，选中图片时把「替换 / 删除」摆到工具条上
+      if (!widget.readOnly && image != null) ...[
+        _imageReplaceToolbarItem(image),
+        _imageDeleteToolbarItem(image),
+      ],
     ];
+  }
+
+  /// 当前选区落在图片块上时返回那个块（1.66.1 手机图片菜单用）。
+  Node? _imageNodeUnderSelection() {
+    final selection = _editorState.selection;
+    if (selection == null) {
+      return null;
+    }
+    final root = _editorState.document.root.children;
+    for (final path in [selection.start.path, selection.end.path]) {
+      if (path.isEmpty) {
+        continue;
+      }
+      final index = path.first;
+      if (index < 0 || index >= root.length) {
+        continue;
+      }
+      final block = root[index];
+      if (block.type == ImageBlockKeys.type) {
+        return block;
+      }
+    }
+    return null;
+  }
+
+  MobileToolbarItem _undoToolbarItem() {
+    return MobileToolbarItem.action(
+      itemIconBuilder: (context, editorState, _) {
+        final color = canUndo
+            ? MobileToolbarTheme.of(context).iconColor
+            : MobileToolbarTheme.of(context).iconColor.withValues(alpha: 0.35);
+        return Icon(Icons.undo, size: 24, color: color);
+      },
+      actionHandler: (context, editorState) => undo(),
+    );
+  }
+
+  MobileToolbarItem _redoToolbarItem() {
+    return MobileToolbarItem.action(
+      itemIconBuilder: (context, editorState, _) {
+        final color = canRedo
+            ? MobileToolbarTheme.of(context).iconColor
+            : MobileToolbarTheme.of(context).iconColor.withValues(alpha: 0.35);
+        return Icon(Icons.redo, size: 24, color: color);
+      },
+      actionHandler: (context, editorState) => redo(),
+    );
+  }
+
+  MobileToolbarItem _imageReplaceToolbarItem(Node node) {
+    return MobileToolbarItem.action(
+      itemIconBuilder: (context, editorState, _) => Icon(
+        Icons.swap_horiz,
+        size: 24,
+        color: MobileToolbarTheme.of(context).iconColor,
+      ),
+      actionHandler: (context, editorState) => unawaited(_replaceImage(node)),
+    );
+  }
+
+  MobileToolbarItem _imageDeleteToolbarItem(Node node) {
+    return MobileToolbarItem.action(
+      itemIconBuilder: (context, editorState, _) => Icon(
+        Icons.delete_outline,
+        size: 24,
+        color: MobileToolbarTheme.of(context).iconColor,
+      ),
+      actionHandler: (context, editorState) => unawaited(_deleteImage(node)),
+    );
   }
 
   EditorStyle _buildStyle(ThemeData theme, bool mobile) {

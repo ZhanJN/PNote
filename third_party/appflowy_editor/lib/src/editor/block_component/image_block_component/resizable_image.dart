@@ -104,6 +104,12 @@ class _ResizableImageState extends State<ResizableImage> {
     return Stack(
       children: [
         child,
+        // PNote 1.66.1：给左右两边的拖拽条加上可见把手——上游只有 5px 的
+        // 透明手势区，用户根本不知道能拖。这里在悬停/拖拽时露出两条短竖条。
+        if (widget.editable && onFocus) ...[
+          _buildHandle(left: 3),
+          _buildHandle(right: 3),
+        ],
         if (widget.editable) ...[
           _buildEdgeGesture(
             context,
@@ -131,6 +137,28 @@ class _ResizableImageState extends State<ResizableImage> {
           ),
         ],
       ],
+    );
+  }
+
+  /// PNote 1.66.1：可见的缩放手柄（悬停时出现，不挡手势区）。
+  Widget _buildHandle({double? left, double? right}) {
+    return Positioned(
+      top: 0,
+      bottom: 0,
+      left: left,
+      right: right,
+      child: IgnorePointer(
+        child: Center(
+          child: Container(
+            width: 6,
+            height: 36,
+            decoration: BoxDecoration(
+              color: const Color(0xFF000000).withValues(alpha: 0.28),
+              borderRadius: BorderRadius.circular(3),
+            ),
+          ),
+        ),
+      ),
     );
   }
 

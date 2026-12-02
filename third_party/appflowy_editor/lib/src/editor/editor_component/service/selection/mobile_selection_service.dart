@@ -748,8 +748,19 @@ class _MobileSelectionServiceWidgetState
     _panStartOffset = offset;
     _panStartScrollDy = editorState.service.scrollService?.dy;
     final node = getNodeInOffset(offset);
-    // select word boundary closest to offset
-    final selection = node?.selectable?.getWordBoundaryInOffset(offset);
+    // PNote 1.66.1：长按选中「整块」，再拖动跨块扩选。
+    // 上游默认按词边界选（中文里常常只剩一两个字），选完再拖很难对准。
+    Selection? selection;
+    if (node != null) {
+      final length = node.delta?.toPlainText().length ?? 0;
+      if (length > 0) {
+        selection = Selection.single(
+          path: node.path,
+          startOffset: 0,
+          endOffset: length,
+        );
+      }
+    }
     if (selection == null) {
       clearSelection();
       return;

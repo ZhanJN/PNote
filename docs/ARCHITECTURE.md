@@ -1,6 +1,6 @@
 # 架构
 
-> 版本 1.65.6 · 协议 `pnote-sync/8` · 数据库 schema 6
+> 版本 1.66.1 · 协议 `pnote-sync/8` · 数据库 schema 6
 
 ## 账号（同步分组，1.51）
 
@@ -59,6 +59,29 @@ platform/    平台能力：通知、路径、设备名
 - 编辑器（PEditor，1.64 起实验）：appflowy_editor 6.2.0 的 fork 在 `third_party/appflowy_editor`；`lib/notes/pe_markdown.dart` 做 Markdown⇄Document，`lib/ui/notes/pe_editor.dart` 做输入与 120 ms 防抖保存；设置项 `editor_kernel` 在 legacy / pe 之间切换，默认 legacy。1.65 起补齐：图片（`/` 菜单、工具条、Ctrl+V、拖拽；磁盘仍是 `![[素材名]]`，内存里编码成 `pnote:` 再换绝对路径交给 `Image.file`）、`[[名字]]` 引用（内存里用 `[名字](pnote:note:…)` 承载 href，单击打开那篇笔记）、代码块（`pe_code_block.dart` / `pnote_code_highlight.dart` / `pnote_code_block.dart`）、表格（上游表格组件 + 1.65.6 的 `pnote_table_bar.dart` 在编辑态常驻加行/加列/删行/删列）。1.65.3 起把行首 4 空格缩进先换成不换行空格再解析（否则会被当成缩进代码块）；1.66 起空行保真——导入时把块间空行记成空段落节点，导出时原样还原空行数。
 - 导出：`lib/notes/notes_export.dart` 用 `ZipFileEncoder` 把整个笔记库（含素材与分组，跳过 `.trash`）流式打成一个 zip，目标默认放在笔记库上一级目录。
 
+## 编辑器（PEditor，1.64–1.66.1）
+
+实验内核是 appflowy_editor 6.2.0 的 fork（`third_party/appflowy_editor`，
+补丁清单见 `docs/FORK-PATCHES.md`）。磁盘格式始终是普通 Markdown，PEditor
+只在内存里做中转：
+
+- 图片：磁盘写 `![[素材名]]`；进编辑器临时换成 `![](pnote:素材名)` 解析成图片
+  节点，再把 `url` 换成本地绝对路径（`Image.file`）。导出换回 `![[素材名]]`。
+  对齐（left/center/right）与宽度只存在节点属性里，不写盘。
+- 笔记引用：磁盘写 `[[名字]]`；编辑器里是带 `href = pnote:note:<编码名字>` 的
+  文字（单击打开那篇笔记），导出换回 `[[名字]]`。
+- 代码块：围栏代码解析成上游 `code` 节点（`lib/notes/pe_code_block.dart` 的
+  `PeCodeBlockParser`），渲染由 `lib/ui/notes/pnote_code_block.dart` 接管：
+  语言标签 + 着色 + 点开弹窗编辑；围栏内的 `![[…]]`、`[[…]]` 不做转换。
+- 表格：直接用上游表格组件；1.65.6 起在表格下方常驻「加行/加列/删行/删列」
+  （`lib/ui/notes/pnote_table_bar.dart`），只在编辑模式出现。
+- 空行：`_withBlankLines` 把源文本里块之间的空行记成空段落；1.66.1 起导出不再
+  强插空行，所以「按一次回车」不会再凭空多一行。
+- 撤销/重做：上游 `UndoManager`（200 步），Ctrl+Z / Ctrl+Y、宽屏 AppBar 两个按钮、
+  手机工具条两个按钮。
+- 块拖拽排序：`AppFlowyEditor(blockWrapper:)` 给根级块包一层手柄，
+  `Transaction.moveNode` 移动。
+- 行首缩进：1.65.3 起解析前把行首 4 个空格换成不换行空格，避免被当成代码块。
 ## 关键不变量
 
 1. 值与其版本必须同事务写入（否则合并会读到「新值旧版本」）。
