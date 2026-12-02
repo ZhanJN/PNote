@@ -1028,40 +1028,57 @@ class PEditorState extends State<PEditor> {
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Draggable<Node>(
-                data: node,
-                feedback: Material(
-                  color: Colors.transparent,
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 8,
-                      vertical: 4,
-                    ),
-                    decoration: BoxDecoration(
-                      color: scheme.surfaceContainerHigh,
-                      borderRadius: BorderRadius.circular(6),
-                    ),
-                    child: Text(
-                      _blockPreview(node),
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: scheme.onSurfaceVariant,
+              // 1.66.2：只在光标所在的那一块显示拖拽点（用户要求）。
+              // 位置常驻、用透明度淡入淡出，避免出现/消失时正文左右跳动。
+              ListenableBuilder(
+                listenable: _editorState.selectionNotifier,
+                builder: (context, _) {
+                  final active = _selectionStartsIn(node);
+                  return AnimatedOpacity(
+                    duration: const Duration(milliseconds: 120),
+                    opacity: active ? 1 : 0,
+                    child: IgnorePointer(
+                      ignoring: !active,
+                      child: Draggable<Node>(
+                        data: node,
+                        feedback: Material(
+                          color: Colors.transparent,
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 4,
+                            ),
+                            decoration: BoxDecoration(
+                              color: scheme.surfaceContainerHigh,
+                              borderRadius: BorderRadius.circular(6),
+                            ),
+                            child: Text(
+                              _blockPreview(node),
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: scheme.onSurfaceVariant,
+                              ),
+                            ),
+                          ),
+                        ),
+                        childWhenDragging: const SizedBox(width: 20),
+                        child: MouseRegion(
+                          cursor: SystemMouseCursors.grab,
+                          child: Padding(
+                            padding: const EdgeInsets.only(top: 6, right: 4),
+                            child: Icon(
+                              Icons.drag_indicator,
+                              size: 16,
+                              color: scheme.onSurfaceVariant.withValues(
+                                alpha: 0.55,
+                              ),
+                            ),
+                          ),
+                        ),
                       ),
                     ),
-                  ),
-                ),
-                childWhenDragging: const SizedBox(width: 20),
-                child: MouseRegion(
-                  cursor: SystemMouseCursors.grab,
-                  child: Padding(
-                    padding: const EdgeInsets.only(top: 6, right: 4),
-                    child: Icon(
-                      Icons.drag_indicator,
-                      size: 16,
-                      color: scheme.onSurfaceVariant.withValues(alpha: 0.55),
-                    ),
-                  ),
-                ),
+                  );
+                },
               ),
               Expanded(child: child),
             ],
@@ -1069,6 +1086,15 @@ class PEditorState extends State<PEditor> {
         );
       },
     );
+  }
+
+  /// 1.66.2：光标（选区起点）是否落在这一块里——决定这块左侧的拖拽点显不显示。
+  bool _selectionStartsIn(Node node) {
+    final path = _editorState.selection?.start.path;
+    if (path == null || path.isEmpty) {
+      return false;
+    }
+    return path.first == node.path.first;
   }
 
   String _blockPreview(Node node) {
