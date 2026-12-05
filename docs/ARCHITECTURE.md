@@ -1,6 +1,6 @@
 # 架构
 
-> 版本 1.66.2 · 协议 `pnote-sync/8` · 数据库 schema 6
+> 版本 1.66.3 · 协议 `pnote-sync/8` · 数据库 schema 6
 
 ## 账号（同步分组，1.51）
 
@@ -20,8 +20,8 @@ PNote 里同时住着两类「数据」，它们刻意不共用一套模型：
 | 真相在哪 | `pnote.db`（SQLite，`%APPDATA%`） | 磁盘上的 `.md` 文件（笔记库目录） |
 | 结构 | `tasks` / `field_versions` / `meta` / `purged` 四张表 | 一个 `.md` + 同名 `.assets/` |
 | 排序 | `order` 整数列，1024 的倍数整段重排 | `.groups.json` 的 `order` 记组内手排顺序，不动文件名 |
-| 删除 | `deleted_at` 墓碑 + 版本 | 移到 `.trash/<时间戳>/` |
-| 彻底删除 | `purged` 表（id + HLC） | `.sync.json` 的 `purged`（文件名 + HLC） |
+| 删除 | `deleted_at` 墓碑 + 版本 | 移到 `.trash/<时间戳>/<原相对路径>` |
+| 彻底删除 | `purged` 表（id + HLC） | `.sync.json` 的 `purged`（相对路径 + HLC，旧文件名兼容） |
 
 理由：笔记的价值在于「用别的程序也能打开」，所以文件必须是真相；待办需要事务性的逐字段版本，所以放数据库。
 
@@ -53,7 +53,9 @@ platform/    平台能力：通知、路径、设备名
 - 解析：`markdown` 包做 AST，自定义语法只有六种 —— `[[笔记]]`、`![[附件]]`、`#标题`（大纲/锚点）、`^块id`（暂未使用）、`==高亮==`（可带颜色）、`::: left/center/right` 对齐块。
 - 组：库根 `.groups.json`（v3）记录组名、颜色、折叠、上下顺序、父组与置顶；一篇笔记只属于一个组（`assign`），组可多级嵌套，组本身也能置顶。组清单**随笔记同步**（整文件按 HLC 后写者胜）。
 - 顺序：手动顺序存 `.groups.json` 的 `order`（按组或未分组）；时间排序（创建/修改 ↑↓）只影响当前显示，切回「手动」即恢复，绝不写盘覆盖手排顺序。
-- 同步状态：`.sync.json` 存每个文件的 `{hlc, sha, size}` 与彻底删除记录；`.purge.json` 是「文件层 → 同步层」的暂存队列（文件层不知道 HLC 的细节）。
+- 同步状态：`.sync.json` 存每个文件的 `{hlc, sha, size}` 与彻底删除记录；`.purge.json` 是「文件层 → 同步层」的暂存队列（文件层不知道 HLC 的细节）。1.66.3 起彻底删除记录存**相对路径**（旧版纯文件名仍按文件名兼容），避免把别处同名笔记一起抹掉。
+- 路径安全：同步收到的每个相对路径都过 `lib/notes/safe_path.dart` 的 `safeRelPath`（拒绝 `..`、绝对路径、盘符、`.trash/` 与同步元信息）与 `absPathIn`（必须在笔记库根内），库外写不出去；读不到/超限的文件计入结果并提示用户。
+- 回收站：删除保留原相对路径（`.trash/<时间戳>/<原相对路径>`，素材 `<原相对路径去 .md>.assets`），恢复回原目录、同名冲突加序号；清空回收站按相对路径精确删除。
 - 附件：单文件 ≤ 32 MB 才同步，按 1 MB 分块走 base64 帧；传输时 `SyncService.noteProgress` 推「发/收 第几个文件」的进度给底栏（1.66）。
 - 编辑器（legacy，默认）：`markdown_blocks.dart` 把正文解析成 13 种块，`block_editor.dart` 每块一个 TextField（所以跨段操作靠整段框选）；预览仍用 AST。
 - 编辑器（PEditor，1.64 起实验）：appflowy_editor 6.2.0 的 fork 在 `third_party/appflowy_editor`；`lib/notes/pe_markdown.dart` 做 Markdown⇄Document，`lib/ui/notes/pe_editor.dart` 做输入与 120 ms 防抖保存；设置项 `editor_kernel` 在 legacy / pe 之间切换，默认 legacy。1.65 起补齐：图片（`/` 菜单、工具条、Ctrl+V、拖拽；磁盘仍是 `![[素材名]]`，内存里编码成 `pnote:` 再换绝对路径交给 `Image.file`）、`[[名字]]` 引用（内存里用 `[名字](pnote:note:…)` 承载 href，单击打开那篇笔记）、代码块（`pe_code_block.dart` / `pnote_code_highlight.dart` / `pnote_code_block.dart`）、表格（上游表格组件 + 1.65.6 的 `pnote_table_bar.dart` 在编辑态常驻加行/加列/删行/删列）。1.65.3 起把行首 4 空格缩进先换成不换行空格再解析（否则会被当成缩进代码块）；1.66 起空行保真——导入时把块间空行记成空段落节点，导出时原样还原空行数。

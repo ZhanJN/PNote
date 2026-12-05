@@ -4,6 +4,7 @@
 /// 所以不需要 tester.runAsync。界面接线由 trash_page_test.dart 覆盖。
 library;
 
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -102,5 +103,49 @@ void main() {
     final n = await store.purgeTrash(trash.take(1));
     expect(n, 1);
     expect(await store.listTrash(), hasLength(1));
+  });
+
+  test('恢复：不在年/月里的笔记回到原目录（1.66.3）', () async {
+    await store.write('导入/Obsidian/读书笔记.md', '# 读书笔记\n\n- 一');
+    final note = (await store.list()).single;
+    await store.delete(note);
+
+    final trash = await store.listTrash();
+    expect(trash, hasLength(1));
+    expect(trash.single.relPath.split('/').length, greaterThan(2),
+        reason: '桶里应保留 导入/Obsidian 两层目录');
+
+    final restored = await store.restoreTrash(trash.single);
+    expect(restored.relPath, '导入/Obsidian/读书笔记.md');
+    expect(await File(p.join(temp.path, restored.relPath)).exists(), isTrue);
+    expect(await store.listTrash(), isEmpty);
+  });
+
+  test('恢复：子目录笔记的素材一起回来（1.66.3）', () async {
+    await store.write('导入/Obsidian/带图.md', '# 带图\n\n![[pic.png]]');
+    final note = (await store.list()).single;
+    final src = File(p.join(temp.path, 'src.png'));
+    await src.writeAsBytes(const <int>[1, 2, 3]);
+    await store.importAsset(note, src);
+    expect(await store.assetsOf(note.id), hasLength(1));
+
+    await store.delete(note);
+    final trash = await store.listTrash();
+    final restored = await store.restoreTrash(trash.single);
+
+    expect(restored.relPath, '导入/Obsidian/带图.md');
+    expect(await store.assetsOf(restored.id), hasLength(1));
+  });
+
+  test('永久删除：同步暂存清单记的是相对路径（1.66.3）', () async {
+    await store.write('导入/Obsidian/要删的.md', '# 要删的');
+    final note = (await store.list()).single;
+    await store.delete(note);
+    await store.purgeTrash(await store.listTrash());
+
+    final raw = jsonDecode(
+      await File(p.join(temp.path, kPurgeQueueFileName)).readAsString(),
+    );
+    expect(raw, contains('导入/Obsidian/要删的.md'));
   });
 }

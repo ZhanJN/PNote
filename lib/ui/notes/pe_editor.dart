@@ -1353,10 +1353,45 @@ class PEditorState extends State<PEditor> {
 
 /// 回车兜底：引擎发 `performAction(newline)` 时插入新段落。
 /// 上游对这个动作的内置实现只写日志，桌面端 Enter 掉线时会导致「打不出换行」。
+///
+/// 1.66.3：桌面端一次回车可能同时走两条通道——字符通道（`'\n'` 字符快捷键）
+/// 和动作通道（`performAction(newline)`）。两条都插就会「按一次回车多出两行」。
+/// 这里用时间窗去重：谁先插谁生效，另一条在 120ms 内被吞掉；吞掉后清空时间戳，
+/// 隔一会儿再按仍会正常插入。
 class _NewlineInterceptor extends AppFlowyKeyboardServiceInterceptor {
   _NewlineInterceptor(this._isReadOnly);
 
   final bool Function() _isReadOnly;
+
+  static const Duration _dedupeWindow = Duration(milliseconds: 120);
+
+  /// 测试可以把它换成可控时钟，避免依赖真实流逝时间。
+  static DateTime Function() now = DateTime.now;
+
+  DateTime? _lastInsertedAt;
+
+  bool get _insertedJustNow {
+    final at = _lastInsertedAt;
+    return at != null && now().difference(at) < _dedupeWindow;
+  }
+
+  @override
+  Future<bool> interceptInsert(
+    TextEditingDeltaInsertion insertion,
+    EditorState editorState,
+    List<CharacterShortcutEvent> characterShortcutEvents,
+  ) async {
+    if (_isReadOnly() || !insertion.textInserted.contains('\n')) {
+      return false;
+    }
+    if (_insertedJustNow) {
+      // 这次回车已经由动作通道插过，吞掉重复的字符。
+      _lastInsertedAt = null;
+      return true;
+    }
+    _lastInsertedAt = now();
+    return false;
+  }
 
   @override
   Future<bool> interceptPerformAction(
@@ -1368,6 +1403,11 @@ class _NewlineInterceptor extends AppFlowyKeyboardServiceInterceptor {
     }
     if (_isReadOnly()) {
       return false;
+    }
+    if (_insertedJustNow) {
+      // 这次回车已经由字符通道插过，吞掉重复的动作。
+      _lastInsertedAt = null;
+      return true;
     }
     final selection = editorState.selection;
     if (selection == null) {
@@ -1381,6 +1421,12 @@ class _NewlineInterceptor extends AppFlowyKeyboardServiceInterceptor {
       return true;
     }
     await editorState.insertNewLine(position: current.start);
+    _lastInsertedAt = now();
     return true;
   }
+}
+
+/// 测试用：替换回车去重窗口使用的时钟。
+void debugSetPeNewlineClock(DateTime Function() clock) {
+  _NewlineInterceptor.now = clock;
 }

@@ -3,7 +3,7 @@
 [![CI](https://github.com/ZhanJN/PNote/actions/workflows/ci.yml/badge.svg)](https://github.com/ZhanJN/PNote/actions/workflows/ci.yml)
 [![release](https://img.shields.io/github/v/release/ZhanJN/PNote)](https://github.com/ZhanJN/PNote/releases/latest)
 
-> 1.66.0（2026-12-01，空行保真 / 导出 zip / 同步进度）· 最新 Release：[v1.66.0](https://github.com/ZhanJN/PNote/releases/tag/v1.66.0)
+> 1.66.3（2026-12-05，同步安全与回收站修复）· 最新 Release：[v1.66.3](https://github.com/ZhanJN/PNote/releases/tag/v1.66.3)
 
 一个纯局域网、无账号、无云端的极简待办 + 笔记应用。Flutter 编写，Windows 与 Android 共用一套代码，数据以「Markdown 文件 + SQLite」形式存在本地，两台设备连同一个 Wi-Fi 就能互相同步。
 

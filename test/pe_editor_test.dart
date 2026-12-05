@@ -6,7 +6,8 @@ import 'dart:ui' as ui;
 
 import 'package:appflowy_editor/appflowy_editor.dart';
 import 'package:flutter/gestures.dart';
-import 'package:flutter/services.dart' show LogicalKeyboardKey;
+import 'package:flutter/services.dart'
+    show LogicalKeyboardKey, TextEditingValue, TextInputAction, TextSelection;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -649,5 +650,69 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('加行'), findsNothing);
+  });
+
+  testWidgets('1.66.3 一次回车只插一个段落（字符通道 + 动作通道去重）', (tester) async {
+    var now = DateTime(2026, 12, 5, 12);
+    debugSetPeNewlineClock(() => now);
+    addTearDown(() => debugSetPeNewlineClock(DateTime.now));
+
+    await tester.pumpWidget(
+      wrap(PEditor(initialText: '甲', onChanged: (_) {})),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(AppFlowyRichText).first);
+    await tester.pump(const Duration(milliseconds: 100));
+
+    final state = tester
+        .widget<AppFlowyEditor>(find.byType(AppFlowyEditor))
+        .editorState;
+
+    // 字符通道：IME 把 '\n' 当字符送进来（非 delta 服务会补一个前导空格）。
+    tester.testTextInput.updateEditingValue(
+      const TextEditingValue(
+        text: ' 甲\n',
+        selection: TextSelection.collapsed(offset: 3),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(state.document.root.children.length, 2);
+
+    // 同一次回车的动作通道重复事件，应当被吞掉，不能再多一个段落。
+    await tester.testTextInput.receiveAction(TextInputAction.newline);
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(state.document.root.children.length, 2);
+
+    // 间隔够久的第二次回车仍然要生效。
+    now = now.add(const Duration(milliseconds: 300));
+    await tester.testTextInput.receiveAction(TextInputAction.newline);
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(state.document.root.children.length, 3);
+  });
+
+  testWidgets('1.66.3 动作通道单独工作：连按两次回车插两行', (tester) async {
+    var now = DateTime(2026, 12, 5, 12);
+    debugSetPeNewlineClock(() => now);
+    addTearDown(() => debugSetPeNewlineClock(DateTime.now));
+
+    await tester.pumpWidget(
+      wrap(PEditor(initialText: '甲', onChanged: (_) {})),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(AppFlowyRichText).first);
+    await tester.pump(const Duration(milliseconds: 100));
+
+    final state = tester
+        .widget<AppFlowyEditor>(find.byType(AppFlowyEditor))
+        .editorState;
+
+    await tester.testTextInput.receiveAction(TextInputAction.newline);
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(state.document.root.children.length, 2);
+
+    now = now.add(const Duration(milliseconds: 300));
+    await tester.testTextInput.receiveAction(TextInputAction.newline);
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(state.document.root.children.length, 3);
   });
 }

@@ -96,6 +96,38 @@ void main() {
       expect(out, contains('下面'));
     });
 
+    test('图片前后的空行往返保真，反复保存不丢图（1.66.3）', () {
+      const source = '上面\n\n![[照片.png]]\n\n下面';
+      var markdown = source;
+      for (var round = 0; round < 3; round++) {
+        final doc = peDocumentFromMarkdown(markdown);
+        expect(
+          doc.root.children.where((node) => node.type == 'image'),
+          hasLength(1),
+          reason: '第 ${round + 1} 轮解析丢了图片',
+        );
+        markdown = peMarkdownFromDocument(doc);
+        expect(markdown, contains('![[照片.png]]'));
+      }
+      expect(markdown, source);
+    });
+
+    test('图片后没有空行的旧笔记也能救回来（1.64 写出来的样子）', () {
+      const legacy = '上面\n\n![[照片.png]]\n下面';
+      final doc = peDocumentFromMarkdown(legacy);
+      expect(
+        doc.root.children.where((node) => node.type == 'image'),
+        hasLength(1),
+      );
+      final first = peMarkdownFromDocument(doc);
+      expect(first, contains('![[照片.png]]'));
+      // 补上空行后，再保存一次必须稳定。
+      final second = peMarkdownFromDocument(
+        peDocumentFromMarkdown(first),
+      );
+      expect(second, first);
+    });
+
     test('素材名换成绝对路径后仍导出 ![[素材名]]', () {
       const source = '![[照片 01.png]]';
       final doc = peDocumentFromMarkdown(
@@ -107,6 +139,34 @@ void main() {
       expect(node.attributes['url'], startsWith('D:/'));
       final out = peMarkdownFromDocument(doc);
       expect(out.trim(), '![[照片 01.png]]');
+    });
+
+    test('素材名带括号时也导出 ![[素材名]]，不把绝对路径写回笔记（1.66.3）', () {
+      const source = '第一段\n\n![[图片 (2).png]]\n\n第三段';
+      final doc = peDocumentFromMarkdown(
+        source,
+        resolveImage: (name) => 'C:\\笔记库\\2026\\01\\x.assets\\$name',
+      );
+      final out = peMarkdownFromDocument(doc);
+      expect(out, contains('![[图片 (2).png]]'));
+      expect(out, isNot(contains('C:\\')));
+      // 再进出一轮也不能退化。
+      final again = peMarkdownFromDocument(
+        peDocumentFromMarkdown(
+          out,
+          resolveImage: (name) => 'C:\\笔记库\\2026\\01\\x.assets\\$name',
+        ),
+      );
+      expect(again, contains('![[图片 (2).png]]'));
+    });
+
+    test('旧笔记里写死的本机绝对路径图片，读进来能救回 ![[素材名]]（1.66.3）', () {
+      const source =
+          '# 标题\n\n![](C:\\PNote笔记库\\2026\\12\\A.assets\\VRChat_1920x1080 (3).png)';
+      final doc = peDocumentFromMarkdown(source);
+      final out = peMarkdownFromDocument(doc);
+      expect(out, contains('![[VRChat_1920x1080 (3).png]]'));
+      expect(out, isNot(contains('C:\\')));
     });
 
     test('找不到素材时保留名字，不吞行', () {

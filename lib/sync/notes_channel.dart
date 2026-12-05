@@ -80,13 +80,17 @@ class NotesSyncState {
   /// 否则对端会把它当成「本机没有」而再推回来。
   final Map<String, Hlc> deleted;
 
-  /// **文件名** -> 彻底删除（清空回收站）发生时的版本（1.49）。
+  /// 彻底删除（清空回收站）发生时的版本。
   ///
-  /// 为什么按文件名而不是路径：回收站里的文件已经不在原路径上了，
-  /// 两端的 `.trash/<时间戳>/` 桶名也各不相同，只有「文件名」是两端都认得的
-  /// 那把钥匙（文件名带创建时间，实际不会重名）。收到就两边一起抹掉：
-  /// 正文、素材目录、以及对方回收站里的同名副本。
+  /// 键是**库内相对路径**（1.66.3 起，如 `2026/11/x.md`）。以前用的是文件名，
+  /// 但「同名 = 同一篇」这个假设在多目录笔记库里不成立：删掉 A 目录的
+  /// `x.md` 会把 B 目录的 `x.md` 一起抹掉。旧数据里以文件名（不含 `/`）存的
+  /// 记录仍按旧语义处理（见 [purgeFor]），升级后第一次清空回收站就会写成
+  /// 相对路径。
   final Map<String, Hlc> purged;
+
+  /// 该路径上的彻底删除记录：先找精确路径，再兼容旧版的纯文件名。
+  Hlc? purgeFor(String path) => purged[path] ?? purged[_nameOf(path)];
 
   bool get isEmpty => files.isEmpty && deleted.isEmpty && purged.isEmpty;
 
@@ -101,10 +105,9 @@ class NotesSyncState {
   List<String> wantFrom(NotesSyncState remote) {
     final wanted = <String>[];
     for (final entry in remote.files.entries) {
-      final name = _nameOf(entry.key);
-      final myPurge = purged[name];
+      final myPurge = purgeFor(entry.key);
       if (myPurge != null && !(myPurge < entry.value.hlc)) continue;
-      final remotePurge = remote.purged[name];
+      final remotePurge = remote.purgeFor(entry.key);
       if (remotePurge != null && !(remotePurge < entry.value.hlc)) continue;
 
       final mine = files[entry.key];
@@ -149,6 +152,7 @@ class NotesApplyReport {
     this.deleted = 0,
     this.purged = 0,
     this.skippedLarge = 0,
+    this.skippedUnsafe = 0,
     this.skippedOld = 0,
   });
 
@@ -157,7 +161,10 @@ class NotesApplyReport {
 
   /// 因为对端清空了回收站而被一起抹掉的篇数（1.49）。
   final int purged;
+
+  /// 对端想发、但因为超过 32 MB 或被判定为不安全路径而没落盘的个数。
   final int skippedLarge;
+  final int skippedUnsafe;
   final int skippedOld;
 
   bool get isNoop => written == 0 && deleted == 0 && purged == 0;
@@ -167,12 +174,34 @@ class NotesApplyReport {
         deleted: deleted + o.deleted,
         purged: purged + o.purged,
         skippedLarge: skippedLarge + o.skippedLarge,
+        skippedUnsafe: skippedUnsafe + o.skippedUnsafe,
         skippedOld: skippedOld + o.skippedOld,
       );
 
   @override
   String toString() => '写入 $written · 删除 $deleted · 彻底删除 $purged · '
-      '跳过（过大）$skippedLarge';
+      '跳过（过大）$skippedLarge · 跳过（不安全路径）$skippedUnsafe';
+}
+
+/// 读若干路径的结果：字节 + 被跳过的原因计数。
+///
+/// 以前只返回 `List<NoteBlob>`，跳过多少只能靠调用方拿「要的个数 - 发出去的
+/// 个数」倒推，界面上也就永远说不清「为什么没同步」。现在把跳过原因带出来，
+/// 同步结果才能明说「有 N 个文件超过 32 MB，没发出去」。
+class NoteReadResult {
+  const NoteReadResult({
+    this.blobs = const [],
+    this.skippedLarge = 0,
+    this.skippedUnsafe = 0,
+    this.skippedMissing = 0,
+  });
+
+  final List<NoteBlob> blobs;
+  final int skippedLarge;
+  final int skippedUnsafe;
+  final int skippedMissing;
+
+  int get skipped => skippedLarge + skippedUnsafe + skippedMissing;
 }
 
 /// 传输层只认识这四件事，具体怎么读写文件由 notes_sync.dart 实现。
@@ -188,7 +217,7 @@ class NotesChannel {
   });
 
   final Future<NotesSyncState> Function() describe;
-  final Future<List<NoteBlob>> Function(List<String> paths) read;
+  final Future<NoteReadResult> Function(List<String> paths) read;
   final Future<NotesApplyReport> Function(
           NotesSyncState remote, List<NoteBlob> blobs)
       apply;

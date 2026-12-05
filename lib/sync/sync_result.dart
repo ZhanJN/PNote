@@ -34,12 +34,14 @@ class SyncResult {
     required this.peerName,
     required this.stats,
     this.notes,
+    this.skippedLarge = 0,
   })  : failure = null,
         detail = null;
 
   const SyncResult.failed(this.failure, {this.detail, this.peerName = ''})
       : stats = null,
-        notes = null;
+        notes = null,
+        skippedLarge = 0;
 
   bool get ok => failure == null;
 
@@ -51,13 +53,19 @@ class SyncResult {
   /// 这一趟里笔记/附件的落盘统计（1.47 起）。没有笔记通道时为 null。
   final NotesApplyReport? notes;
 
+  /// 本机想发给对端、但因为超过 32 MB（或路径不安全）没发出去的文件数。
+  final int skippedLarge;
+
   /// 给用户看的一句话。
   String get message {
     if (ok) {
       final s = stats!;
       final who = peerName.isEmpty ? '对端' : '「$peerName」';
       final extra = _notesSuffix(notes);
-      return '已与$who 同步：$s$extra';
+      final big = skippedLarge > 0
+          ? '（本机 $skippedLarge 个文件超过 32 MB，没发出去）'
+          : '';
+      return '已与$who 同步：$s$extra$big';
     }
     final extra = (detail == null || detail!.isEmpty) ? '' : '（$detail）';
     return switch (failure!) {
@@ -89,11 +97,14 @@ class SyncResult {
   String toString() => 'SyncResult(ok=$ok, failure=$failure, peer=$peerName)';
 }
 
-/// 「· 笔记 写入 2 删除 1」这一截；没有变化时返回空串。
+/// 「· 笔记 写入 2 删除 1」这一截；没有任何笔记变化时返回空串。
 String _notesSuffix(NotesApplyReport? report) {
-  if (report == null || report.isNoop) return '';
+  if (report == null) return '';
+  if (report.isNoop && report.skippedLarge == 0) return '';
   final purge = report.purged > 0 ? ' 彻底删除 ${report.purged}' : '';
-  return ' · 笔记 写入 ${report.written} 删除 ${report.deleted}$purge';
+  final skipped =
+      report.skippedLarge > 0 ? ' 跳过 ${report.skippedLarge}（过大或不可读）' : '';
+  return ' · 笔记 写入 ${report.written} 删除 ${report.deleted}$purge$skipped';
 }
 
 /// 一次「按下同步」的完整结果：可能同时和好几台设备交换过（1.14 起）。
@@ -149,7 +160,9 @@ class SyncBatch {
     final who = done.length == 1 ? '「${done.first.peerName}」' : ' ${done.length} 台设备';
     // 1.49：两边的提示说的是「各自收到了什么」，所以带上「本机」二字，
     // 免得用户看到两台数字不一样以为没同步上。
-    final base = '本机已与$who同步：$stats${_notesSuffix(notes)}';
+    final skipped = done.fold<int>(0, (sum, r) => sum + r.skippedLarge);
+    final big = skipped > 0 ? '（本机 $skipped 个文件超过 32 MB，没发出去）' : '';
+    final base = '本机已与$who同步：$stats${_notesSuffix(notes)}$big';
     if (bad.isEmpty) return base;
 
     final names =

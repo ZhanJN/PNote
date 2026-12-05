@@ -228,12 +228,11 @@ class _ServerSession {
       _phase = _ServerPhase.done;
       return;
     }
-    final blobs = await channel.read(_wanted);
-    for (final chunk in chunkBlobs(blobs)) {
+    final read = await channel.read(_wanted);
+    for (final chunk in chunkBlobs(read.blobs)) {
       _send(encodeBlobs(chunk));
     }
-    final skipped = _wanted.length - blobs.length;
-    _send(encodeBlobsDone(skipped: skipped));
+    _send(encodeBlobsDone(skipped: read.skipped));
     _phase = _ServerPhase.done;
   }
 
@@ -262,10 +261,17 @@ enum _ServerPhase { awaitingState, receivingBlobs, sendingBlobs, done }
 
 /// 一次同步交换的结果：任务状态 + 笔记落盘统计。
 class SyncExchange {
-  const SyncExchange({required this.state, this.notes});
+  const SyncExchange({
+    required this.state,
+    this.notes,
+    this.skippedLarge = 0,
+  });
 
   final SyncState state;
   final NotesApplyReport? notes;
+
+  /// 本机想发、但因为超过 32 MB（或路径不安全）没发出去的文件数。
+  final int skippedLarge;
 }
 
 /// 笔记附件的传输进度（1.66）：大附件要几秒，界面上给个「发到第几个」的提示。
@@ -326,13 +332,16 @@ Future<SyncExchange> exchangeWithPeerFull({
     }
 
     NotesApplyReport? report;
+    var sentSkippedLarge = 0;
     final remoteNotes = first.notes;
     if (channel != null && remoteNotes != null) {
       // 1. 先把删除落地（墓碑是元信息，不需要内容）。
       report = await channel.apply(remoteNotes, const []);
       // 2. 算「我需要什么」，并把对端要的东西发过去。
       final myWant = mine!.wantFrom(remoteNotes);
-      final forPeer = await channel.read(first.want);
+      final read = await channel.read(first.want);
+      final forPeer = read.blobs;
+      sentSkippedLarge = read.skippedLarge;
       final sendTotal = forPeer.length;
       var sent = 0;
       for (final chunk in chunkBlobs(forPeer)) {
@@ -344,7 +353,7 @@ Future<SyncExchange> exchangeWithPeerFull({
       }
       socket.add(encodeBlobsDone(
         want: myWant,
-        skipped: first.want.length - forPeer.length,
+        skipped: read.skipped,
       ));
 
       // 3. 收对端发来的内容，直到它说「发完了」。
@@ -376,8 +385,14 @@ Future<SyncExchange> exchangeWithPeerFull({
         }
         throw PayloadException('收到意外帧：$type');
       }
-      if (incoming.isNotEmpty) {
-        report = report + await channel.apply(remoteNotes, incoming);
+      final missing = recvTotal - incoming.length;
+      report = report +
+          (incoming.isEmpty
+              ? const NotesApplyReport()
+              : await channel.apply(remoteNotes, incoming));
+      if (missing > 0) {
+        // 对方想发、但没能发齐全（超过 32 MB / 读不到）：让界面说实话。
+        report = report + NotesApplyReport(skippedLarge: missing);
       }
     }
 
@@ -386,7 +401,11 @@ Future<SyncExchange> exchangeWithPeerFull({
     } on Object {
       // 回执失败不影响结果
     }
-    return SyncExchange(state: first.state, notes: report);
+    return SyncExchange(
+      state: first.state,
+      notes: report,
+      skippedLarge: sentSkippedLarge,
+    );
   } finally {
     await frames.cancel();
     try {

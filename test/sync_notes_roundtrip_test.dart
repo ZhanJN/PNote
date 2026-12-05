@@ -259,4 +259,65 @@ void main() {
     expect(third.ok, isTrue, reason: third.message);
     expect(trashOf(rootB), isEmpty, reason: 'B 的回收站副本应该被彻底删掉');
   });
+
+  test('对端时钟快 5 分钟，删除一次交换就能传播（1.66.3）', () async {
+    final daoA = await newDao();
+    final daoB = await newDao();
+    final rootA = newLibrary();
+    final rootB = newLibrary();
+    final notesA = newNotesSync(rootA, daoA);
+    // B 的时钟比真实时间快 5 分钟：模拟两台机器时间不一致。
+    final notesB = NotesSync(
+      clock: HlcClock(
+        deviceId: daoB.clock.deviceId,
+        now: () => DateTime.now().add(const Duration(minutes: 5)),
+      ),
+      persistClock: () async {},
+      rootOf: () async => rootB,
+    );
+
+    final server = SyncServer(
+      deviceId: daoB.clock.deviceId,
+      onRemoteState: (remote) async {
+        await daoB.applyRemote(remote);
+        return daoB.exportState(deviceName: 'B');
+      },
+      notes: notesB.toChannel(),
+    );
+    await server.start();
+    servers.add(server);
+    final peerB = Peer(
+      deviceId: daoB.clock.deviceId,
+      deviceName: 'B',
+      host: '127.0.0.1',
+      port: server.boundPort!,
+      lastSeen: DateTime.now(),
+    );
+
+    // B 先写一篇（版本来自快时钟），A 拉过去，于是 A 的已知版本比本机时钟还新。
+    writeInto(rootB, '2026/11/skew.md', '# skew');
+    final pull = await exchangeWithDao(
+      dao: daoA,
+      deviceName: 'A',
+      peer: peerB,
+      notes: notesA.toChannel(),
+    );
+    expect(pull.ok, isTrue, reason: pull.message);
+    expect(File(p.join(rootA.path, '2026/11/skew.md')).existsSync(), isTrue);
+
+    // A 删掉，再点一次同步：墓碑必须先吃掉那个「未来版本」，B 才会一次就删。
+    File(p.join(rootA.path, '2026/11/skew.md')).deleteSync();
+    final push = await exchangeWithDao(
+      dao: daoA,
+      deviceName: 'A',
+      peer: peerB,
+      notes: notesA.toChannel(),
+    );
+    expect(push.ok, isTrue, reason: push.message);
+    expect(
+      File(p.join(rootB.path, '2026/11/skew.md')).existsSync(),
+      isFalse,
+      reason: '第一次同步就该把对端删掉',
+    );
+  });
 }

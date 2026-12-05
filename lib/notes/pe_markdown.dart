@@ -22,7 +22,12 @@ Document peDocumentFromMarkdown(
   if (source.trim().isEmpty) {
     return Document.blank(withInitialText: true);
   }
-  final prepared = _protectIndentedParagraphs(_encodeImageRefs(source));
+  final prepared = _protectIndentedParagraphs(
+    _separateImageBlocks(
+      _normalizeLocalImagePaths(_encodeImageRefs(source)),
+      _encodedImageLine,
+    ),
+  );
   Document document;
   try {
     document = markdownToDocument(
@@ -60,7 +65,10 @@ String peMarkdownFromDocument(Document document) {
   // 以前这里会在每两个散行之间强插一行空行，下次打开又被物化成空段落，
   // 于是「按一次回车」保存后就多出一个空行（用户 2026-12-02 的反馈）。
   return renumberOrderedLists(
-    _restoreIndentedParagraphs(_decodeImageRefs(_decodeNoteRefs(text))),
+    _separateImageBlocks(
+      _restoreIndentedParagraphs(_decodeImageRefs(_decodeNoteRefs(text))),
+      _wikiImageLine,
+    ),
   );
 }
 
@@ -216,7 +224,8 @@ String renumberOrderedLists(String markdown) {
 /// 编辑器内存里用的临时地址前缀，不会写进 Markdown 文件。
 const String kPnoteImageScheme = 'pnote:';
 
-final RegExp _imageMarkdownPattern = RegExp(r'!\[[^\]\n]*\]\(([^()\n]*)\)');
+final RegExp _imageMarkdownPattern =
+    RegExp(r'!\[[^\]\n]*\]\(((?:[^()\n]|\([^()\n]*\))*)\)');
 final RegExp _inlineImageRefPattern = RegExp(r'!\[\[([^\[\]\n]*)\]\]');
 final RegExp _absolutePathPattern = RegExp(r'^(?:[A-Za-z]:[\\/]|/)');
 final RegExp _schemePattern = RegExp(r'^[A-Za-z][A-Za-z0-9+.\-]*:');
@@ -256,7 +265,7 @@ String _encodeImageRefs(String markdown) {
       final name = match.group(1)!.trim();
       if (before.isNotEmpty) out.add(before);
       if (name.isNotEmpty) {
-        out.add('![]($kPnoteImageScheme${Uri.encodeComponent(name)})');
+        out.add('![]($kPnoteImageScheme${_encodeImageName(name)})');
       } else {
         out.add(match.group(0)!);
       }
@@ -268,6 +277,58 @@ String _encodeImageRefs(String markdown) {
     // 行内图片节点被丢掉（正文里只剩换行）。
     return out.join('\n\n');
   });
+}
+
+/// 独占一行的图片地址：解析前是 `![](pnote:…)`，导出后是 `![[素材名]]`。
+final RegExp _encodedImageLine = RegExp(r'^!\[\]\(pnote:[^()\n]*\)$');
+final RegExp _wikiImageLine = RegExp(r'^!\[\[[^\[\]\n]+\]\]$');
+
+/// 把笔记里已经写死的本机图片地址（`![](C:\…\x (2).png)`）读回来时改写成
+/// `![](pnote:素材名)`。
+///
+/// 1.66.3 之前，文件名带括号（重名时系统会加 ` (2)`）的图片在导出时匹配不到，
+/// 绝对路径会直接写进 `.md`，退出编辑后图片就变成一行路径文本。解析前先
+/// 救回来，下次保存即恢复成 `![[素材名]]`。
+String _normalizeLocalImagePaths(String markdown) {
+  return _mapOutsideCodeFences(markdown, (line) {
+    if (!line.contains('](')) return line;
+    return line.replaceAllMapped(_imageMarkdownPattern, (match) {
+      final url = match.group(1)!.trim();
+      if (url.startsWith(kPnoteImageScheme)) return match.group(0)!;
+      if (!_absolutePathPattern.hasMatch(url)) return match.group(0)!;
+      final name = _assetNameOf(url);
+      if (name == null || name.isEmpty) return match.group(0)!;
+      return '![]($kPnoteImageScheme${_encodeImageName(name)})';
+    });
+  });
+}
+
+/// 把「独占一行的图片」前后补成独立块。
+///
+/// 上游的 ImageNode 导出时不带换行：`![](…)\n第三段` 会粘成一行，下次解析
+/// 又被并进 paragraph、图片节点直接丢掉（1.66.x 里「反复保存后图片消失」）。
+/// 所以在解析前、导出后各补一次空行，跳过代码围栏。
+String _separateImageBlocks(String markdown, RegExp imageLine) {
+  final lines = markdown.split('\n');
+  final out = <String>[];
+  var inFence = false;
+  for (var i = 0; i < lines.length; i++) {
+    final line = lines[i];
+    if (isCodeFenceLine(line)) {
+      inFence = !inFence;
+      out.add(line);
+      continue;
+    }
+    final isImage = !inFence && imageLine.hasMatch(line.trim());
+    if (isImage && out.isNotEmpty && out.last.trim().isNotEmpty) {
+      out.add('');
+    }
+    out.add(line);
+    if (isImage && i + 1 < lines.length && lines[i + 1].trim().isNotEmpty) {
+      out.add('');
+    }
+  }
+  return out.join('\n');
 }
 
 /// 把图片节点的临时地址换成素材的绝对路径，供 `Image.file` 渲染。
@@ -347,6 +408,15 @@ String _decodeName(String encoded) {
     return encoded;
   }
 }
+
+/// 图片名 → `pnote:` 地址里的名字。
+///
+/// `Uri.encodeComponent` 不转义圆括号，但文件名里的 `(` `)`（重名时系统会加
+/// ` (2)`）会把 Markdown 的 `![](…)` 括号提前闭合，上游解析直接丢图。这里
+/// 手动把它们也转义掉（1.66.3）。
+String _encodeImageName(String name) => Uri.encodeComponent(name)
+    .replaceAll('(', '%28')
+    .replaceAll(')', '%29');
 
 /// 旧内核的笔记引用写法：`[[笔记名]]`，可以带 `#锚点`。
 ///

@@ -84,6 +84,35 @@ void main() {
     expect(again.files, isEmpty);
   });
 
+  test('墓碑必须晚于被删掉的那个版本（对端时钟快也能一次删掉，1.66.3）', () async {
+    final file = write('2026/11/a.md', '# a');
+    final sync = makeSync();
+    await sync.scan();
+
+    // 模拟「上一次同步拿到的版本来自一台快 5 分钟的设备」：只按本机时钟打
+    // 墓碑会输给这个版本，对端第一趟不删、第二趟（收到对方时钟后）才删。
+    final future = Hlc(
+      DateTime.now().millisecondsSinceEpoch + 5 * 60 * 1000,
+      0,
+      'devB',
+    );
+    final stateFile = File(p.join(root.path, kSyncStateFileName));
+    final raw = jsonDecode(stateFile.readAsStringSync()) as Map<String, Object?>;
+    final filesJson = Map<String, Object?>.from(raw['files']! as Map);
+    final entry = Map<String, Object?>.from(
+      filesJson['2026/11/a.md']! as Map,
+    );
+    entry['hlc'] = future.toJson();
+    filesJson['2026/11/a.md'] = entry;
+    raw['files'] = filesJson;
+    stateFile.writeAsStringSync(jsonEncode(raw));
+
+    file.deleteSync();
+    final state = await sync.scan();
+    expect(state.deleted['2026/11/a.md']! > future, isTrue,
+        reason: '墓碑小于对端已知版本时，对端会把它当成旧消息不删');
+  });
+
   test('.trash 与点文件不参与同步', () async {
     write('.trash/2026-11-24 0100/a.md', '# 删掉的');
     write('.order.json', '{}');
@@ -246,5 +275,115 @@ void main() {
     );
     expect(state.wantFrom(remote), isEmpty);
     expect(remote.wantFrom(state), isEmpty, reason: '对端的彻底删除同样拦住拉取');
+  });
+
+  test('超过上限的文件不读出来，并计入 skippedLarge（1.66.3）', () async {
+    write('big.md', 'x');
+    final hlc = Hlc(100, 0, 'devA');
+    File(p.join(root.path, kSyncStateFileName)).writeAsStringSync(jsonEncode({
+      'files': {
+        'big.md': {
+          'hlc': hlc.toJson(),
+          'sha': 'x',
+          'size': kMaxSyncFileBytes + 1,
+        },
+      },
+      'deleted': <String, Object?>{},
+      'purged': <String, Object?>{},
+    }));
+
+    final read = await makeSync().readBlobs(['big.md']);
+    expect(read.blobs, isEmpty);
+    expect(read.skippedLarge, 1);
+  });
+
+  test('远端路径带 .. 时不会写出库外（1.66.3）', () async {
+    final sync = makeSync();
+    await sync.scan();
+    final blob = NoteBlob(
+      path: '../pnote_escape_probe.md',
+      hlc: Hlc(100, 0, 'devB'),
+      sha: 'x',
+      bytes: utf8.encode('# 不该落盘'),
+    );
+    final report = await sync.apply(const NotesSyncState(), [blob]);
+    expect(report.written, 0);
+    expect(report.skippedUnsafe, 1);
+    expect(
+      File(p.join(root.parent.path, 'pnote_escape_probe.md')).existsSync(),
+      isFalse,
+    );
+
+    final deleted = await sync.apply(
+      NotesSyncState(deleted: {'../pnote_escape_probe.md': Hlc(200, 0, 'devB')}),
+      const [],
+    );
+    expect(deleted.skippedUnsafe, 1);
+  });
+
+  test('彻底删除只抹相对路径那一篇，不误删别处同名笔记（1.66.3）', () async {
+    write('A/2026-11-24 0200 同名.md', '# A');
+    write('B/2026-11-24 0200 同名.md', '# B');
+    final sync = makeSync();
+    await sync.scan();
+
+    final report = await sync.apply(
+      NotesSyncState(
+        purged: {'A/2026-11-24 0200 同名.md': Hlc(100, 0, 'devB')},
+      ),
+      const [],
+    );
+
+    expect(report.purged, 1);
+    expect(
+      File(p.join(root.path, 'A/2026-11-24 0200 同名.md')).existsSync(),
+      isFalse,
+    );
+    expect(
+      File(p.join(root.path, 'B/2026-11-24 0200 同名.md')).existsSync(),
+      isTrue,
+      reason: '另一个目录里的同名笔记不该被牵连',
+    );
+  });
+
+  test('整库突然扫空时拒绝同步，不写墓碑（1.66.3 数据保护）', () async {
+    for (var i = 0; i < kMinFilesForEmptyGuard + 2; i++) {
+      write('2026/11/note$i.md', '# note $i');
+    }
+    final sync = makeSync();
+    final first = await sync.scan();
+    expect(first.files.length, kMinFilesForEmptyGuard + 2);
+
+    // 模拟库目录被清空（换盘、外部工具搬走、误操作）。
+    for (final name in first.files.keys) {
+      File(p.join(root.path, name)).deleteSync();
+    }
+
+    await expectLater(sync.scan(), throwsA(isA<NotesSyncException>()));
+
+    // 元信息必须原样保留：再扫一次仍然报错，而不是把对端笔记标成删除。
+    final stateFile = File(p.join(root.path, kSyncStateFileName));
+    final raw = jsonDecode(stateFile.readAsStringSync()) as Map<String, Object?>;
+    expect((raw['files'] as Map).length, kMinFilesForEmptyGuard + 2);
+    expect((raw['deleted'] as Map).isEmpty, isTrue);
+
+    // 文件回来了就能继续正常扫描。
+    write('2026/11/note0.md', '# note 0');
+    final again = await sync.scan();
+    expect(again.files, isNotEmpty);
+  });
+
+  test('只删掉少量文件（没到门槛）仍按普通删除处理', () async {
+    write('2026/11/a.md', '# a');
+    write('2026/11/b.md', '# b');
+    final sync = makeSync();
+    await sync.scan();
+
+    File(p.join(root.path, '2026/11/a.md')).deleteSync();
+    File(p.join(root.path, '2026/11/b.md')).deleteSync();
+
+    final state = await sync.scan();
+    expect(state.deleted.containsKey('2026/11/a.md'), isTrue);
+    expect(state.deleted.containsKey('2026/11/b.md'), isTrue);
   });
 }

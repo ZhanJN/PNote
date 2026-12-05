@@ -176,6 +176,7 @@ Future<SyncResult> exchangeWithDao({
       peerName: remote.deviceName,
       stats: stats,
       notes: exchange.notes,
+      skippedLarge: exchange.skippedLarge,
     );
   } catch (e) {
     return SyncResult.failed(SyncFailure.localError, detail: '$e');

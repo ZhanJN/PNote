@@ -237,6 +237,9 @@ class NotesStore {
   // ---------------------------------------------------------------- 删
 
   /// 移到 `.trash/<时间>/`，素材目录一起走。
+  ///
+  /// 1.66.3 起桶里保留笔记原来的相对路径（`2026/12/x.md`），恢复时才能回到
+  /// 原来的目录；旧数据是扁平的「桶/文件名」，恢复逻辑仍兼容。
   Future<void> delete(NoteFile note) async {
     final root = await notesRoot();
     final trash = await trashRoot();
@@ -248,10 +251,16 @@ class NotesStore {
     try {
       await bucket.create(recursive: true);
       final src = File(p.join(root.path, note.relPath));
-      await src.rename(p.join(bucket.path, p.basename(note.relPath)));
+      final noteTarget =
+          p.join(bucket.path, note.relPath.replaceAll('/', p.separator));
+      await Directory(p.dirname(noteTarget)).create(recursive: true);
+      await src.rename(noteTarget);
       final assets = Directory(p.join(root.path, note.assetsRelPath));
       if (await assets.exists()) {
-        await assets.rename(p.join(bucket.path, p.basename(note.assetsRelPath)));
+        final assetsTarget =
+            p.join(bucket.path, note.assetsRelPath.replaceAll('/', p.separator));
+        await Directory(p.dirname(assetsTarget)).create(recursive: true);
+        await assets.rename(assetsTarget);
       }
     } on FileSystemException catch (e) {
       throw NotesIoException('删除失败：${e.osError?.message ?? e.message}');
@@ -277,39 +286,51 @@ class NotesStore {
 
   /// 从回收目录恢复一篇笔记（1.45）。
   ///
-  /// 落回它本来该在的年/月文件夹（从文件名里的时间戳推），素材目录一起回来；
-  /// 同名文件已存在时加「 (2)」。找不到文件时抛 [NotesIoException]。
+  /// 新数据回到它原来的相对路径；旧数据（桶里只有文件名）按文件名里的时间戳
+  /// 落回年/月。素材目录一起回来；同名文件已存在时加「 (2)」。
+  /// 找不到文件时抛 [NotesIoException]。
   Future<NoteFile> restoreTrash(TrashEntry entry) async {
     final root = await notesRoot();
     final trash = await trashRoot();
-    final src = File(p.join(trash.path, entry.relPath));
+    final relInBucket = entry.relPath.replaceAll('\\', '/');
+    final src = File(p.join(trash.path, relInBucket.replaceAll('/', p.separator)));
     if (!await src.exists()) {
-      throw NotesIoException('回收站里找不到这个文件了：${p.basename(entry.relPath)}');
+      throw NotesIoException('回收站里找不到这个文件了：${p.basename(relInBucket)}');
     }
-    final base = p.basename(entry.relPath);
+    final base = p.basename(relInBucket);
     final stem = base.toLowerCase().endsWith('.md')
         ? base.substring(0, base.length - 3)
         : base;
     final created = parseStamp(base) ?? entry.movedAt;
-    final folder = Directory(
-      p.join(root.path, '${created.year}', _two(created.month)),
-    );
+    // 桶内第一段是时间戳桶名，后面的才是笔记原来的相对路径；旧数据没有斜杠。
+    final slash = relInBucket.indexOf('/');
+    final origRel = slash < 0 ? base : relInBucket.substring(slash + 1);
+    final folder = origRel.contains('/')
+        ? Directory(
+            p.join(
+              root.path,
+              p.dirname(origRel.replaceAll('/', p.separator)),
+            ),
+          )
+        : Directory(p.join(root.path, '${created.year}', _two(created.month)));
     try {
       await folder.create(recursive: true);
       var name = stem;
-      for (var i = 2; await File(p.join(folder.path, '$name.md')).exists(); i++) {
+      for (var i = 2;
+          await File(p.join(folder.path, '$name.md')).exists() ||
+              await Directory(p.join(folder.path, '$name.assets')).exists();
+          i++) {
         name = '$stem ($i)';
       }
       final target = p.join(folder.path, '$name.md');
       await src.rename(target);
-      // 素材目录就在这篇 .md 旁边（同一个 `.trash/<时间戳>/` 桶里），
-      // 名字是「去掉 .md 的路径 + .assets」（NoteFile.assetsRelPath），
-      // 不是「文件名 + .assets」——1.45 恢复时写错过一次，这里锁死。
+      // 素材目录就在这篇 .md 旁边（桶里保留了相对路径，src.parent 已经指到
+      // 它原来的目录），名字是「去掉 .md 的路径 + .assets」。
       final assets = Directory(p.join(src.parent.path, '$stem.assets'));
       if (await assets.exists()) {
         await assets.rename(p.join(folder.path, '$name.assets'));
       }
-      await _dropEmptyTrashBucket(src.parent);
+      await _pruneTrashDirs();
       final stat = await File(target).stat();
       return NoteFile(
         relPath: p
@@ -326,39 +347,63 @@ class NotesStore {
   }
 
   /// 从回收目录彻底删除若干篇笔记（连同素材目录），返回删掉的笔记数。
+  ///
+  /// 进同步暂存清单的是**笔记原来的相对路径**（1.66.3 起）；旧数据没有目录，
+  /// 仍是纯文件名，同步层按旧语义处理。
   Future<int> purgeTrash(Iterable<TrashEntry> entries) async {
     final trash = await trashRoot();
     var count = 0;
-    final purgedNames = <String>[];
+    final purgedRels = <String>[];
     for (final entry in entries) {
-      final file = File(p.join(trash.path, entry.relPath));
-      final name = p.basename(entry.relPath);
-      final assetsRel = name.toLowerCase().endsWith('.md')
-          ? '${name.substring(0, name.length - 3)}.assets'
-          : '$name.assets';
+      final relInBucket = entry.relPath.replaceAll('\\', '/');
+      final file = File(p.join(trash.path, relInBucket.replaceAll('/', p.separator)));
+      final name = p.basename(relInBucket);
+      final stem = name.toLowerCase().endsWith('.md')
+          ? name.substring(0, name.length - 3)
+          : name;
+      final assetsRel = '$stem.assets';
+      final slash = relInBucket.indexOf('/');
+      final origRel = slash < 0 ? name : relInBucket.substring(slash + 1);
       try {
         if (await file.exists()) {
           await file.delete();
           count++;
-          purgedNames.add(name);
+          purgedRels.add(origRel);
         }
         final assets = Directory(p.join(file.parent.path, assetsRel));
         if (await assets.exists()) await assets.delete(recursive: true);
-        await _dropEmptyTrashBucket(file.parent);
+        // 旧版本把素材目录直接放在桶根（名字取文件名而不是相对路径）。
+        if (origRel.contains('/')) {
+          final legacyAssets = Directory(p.join(trash.path, assetsRel));
+          if (await legacyAssets.exists()) await legacyAssets.delete(recursive: true);
+        }
       } on FileSystemException catch (e) {
         throw NotesIoException('删除失败：${e.osError?.message ?? e.message}');
       }
     }
-    if (purgedNames.isNotEmpty) await _queuePurge(purgedNames);
+    await _pruneTrashDirs();
+    if (purgedRels.isNotEmpty) await _queuePurge(purgedRels);
     return count;
   }
 
-  /// 某一批从回收站挪走东西之后，把空掉的那层文件夹一起收掉。
-  Future<void> _dropEmptyTrashBucket(Directory bucket) async {
+  /// 把回收站里空掉的目录逐层收掉（桶目录本身也收）。
+  Future<void> _pruneTrashDirs() async {
+    final trash = await trashRoot();
+    for (final child in trash.listSync(followLinks: false)) {
+      if (child is! Directory) continue;
+      await _pruneEmptyTrashDir(child, trash);
+    }
+  }
+
+  Future<void> _pruneEmptyTrashDir(Directory dir, Directory stopAt) async {
     try {
-      if (!await bucket.exists()) return;
-      if (await bucket.list(followLinks: false).isEmpty) {
-        await bucket.delete();
+      if (!await dir.exists()) return;
+      if (dir.listSync(followLinks: false).isNotEmpty) return;
+      if (p.equals(dir.path, stopAt.path)) return;
+      final parent = dir.parent;
+      await dir.delete();
+      if (!p.equals(parent.path, stopAt.path)) {
+        await _pruneEmptyTrashDir(parent, stopAt);
       }
     } on FileSystemException {
       // 收不掉只是留下一个空文件夹，不影响用户操作。
@@ -369,24 +414,26 @@ class NotesStore {
   Future<int> emptyTrash() async {
     final trash = await trashRoot();
     var count = 0;
-    final names = <String>[];
+    final rels = <String>[];
     await for (final entity in trash.list(recursive: true, followLinks: false)) {
       if (entity is File && entity.path.toLowerCase().endsWith('.md')) {
         count++;
-        names.add(p.basename(entity.path));
+        final rel = p.relative(entity.path, from: trash.path).replaceAll('\\', '/');
+        final slash = rel.indexOf('/');
+        rels.add(slash < 0 ? rel : rel.substring(slash + 1));
       }
     }
     await trash.delete(recursive: true);
     await trash.create(recursive: true);
-    if (names.isNotEmpty) await _queuePurge(names);
+    if (rels.isNotEmpty) await _queuePurge(rels);
     return count;
   }
 
-  /// 把「刚彻底删掉的文件名」记进同步用的暂存清单（1.49）。
+  /// 把「刚彻底删掉的笔记相对路径」记进同步用的暂存清单（1.49 / 1.66.3）。
   ///
-  /// 只写文件名、不带版本号：版本要由 HLC 时钟来盖，那是同步层的事
+  /// 只写路径、不带版本号：版本要由 HLC 时钟来盖，那是同步层的事
   /// （见 notes_sync.dart 的 kPurgeQueueFileName 与 scan）。
-  Future<void> _queuePurge(List<String> names) async {
+  Future<void> _queuePurge(List<String> rels) async {
     try {
       final root = await notesRoot();
       final file = File(p.join(root.path, kPurgeQueueFileName));
@@ -399,7 +446,7 @@ class NotesStore {
           }
         }
       }
-      pending.addAll(names);
+      pending.addAll(rels);
       final tmp = File('${file.path}.tmp');
       await tmp.writeAsString(jsonEncode(pending.toList()..sort()), flush: true);
       await tmp.rename(file.path);

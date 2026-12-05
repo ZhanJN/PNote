@@ -19,6 +19,7 @@ import 'package:path/path.dart' as p;
 import 'package:pnote/sync/hlc.dart';
 import 'package:pnote/sync/notes_channel.dart';
 import 'package:pnote/notes/notes_paths.dart';
+import 'package:pnote/notes/safe_path.dart';
 
 /// 同步元信息文件名（库根下）。带点开头，扫库时会被跳过。
 const String kSyncStateFileName = '.sync.json';
@@ -28,6 +29,22 @@ const String kSyncStateFileName = '.sync.json';
 // 以前会被静默跳过，用户看到的就是「图片没同步过去」。报文本身按 1 MB
 // 分帧（kBlobChunkBytes），所以放大上限不会撑爆单帧。
 const int kMaxSyncFileBytes = 32 * 1024 * 1024;
+
+/// 扫到「一个文件都没有」时的护栏门槛（1.66.3）。
+///
+/// 同步记录里有这么多文件、这一轮却一个都没扫到，按删除传出去几乎肯定是
+/// 库目录出了问题（被清空 / 换盘 / 外部工具正在搬），不是用户真的删了这么多。
+const int kMinFilesForEmptyGuard = 10;
+
+/// 同步被主动拒绝（不是网络问题），message 直接给用户看。
+class NotesSyncException implements Exception {
+  const NotesSyncException(this.message);
+
+  final String message;
+
+  @override
+  String toString() => message;
+}
 
 /// 内容指纹：FNV-1a 64 位，转成 16 位十六进制。
 ///
@@ -171,10 +188,29 @@ class NotesSync {
       ticked = true;
     }
 
+    // 护栏：同步记录里明明有一批文件，这一轮却一个都没扫到 —— 多半是库目录被
+    // 清空、换了位置，或者外部工具正在搬文件。照常写墓碑会把对端这些笔记当成
+    // 「已删除」，对端再把删除应用回来，两边就都进了回收站（2026-12-05 真实事故）。
+    // 少于 kMinFilesForEmptyGuard 篇时仍按普通删除处理，避免误伤「删光最后一篇」。
+    if (present.isEmpty &&
+        previous.files.length >= kMinFilesForEmptyGuard) {
+      throw NotesSyncException(
+        '笔记库当前是空的（扫到 0 个文件），但同步记录里有 ${previous.files.length} 个文件。'
+        '为避免把对端的笔记当成删除，本次同步已取消。请先确认笔记库目录没有被清空或换位置。',
+      );
+    }
+
     final nextDeleted = <String, Hlc>{...previous.deleted};
     for (final entry in previous.files.entries) {
       if (present.contains(entry.key)) continue;
       // 曾经同步过、现在磁盘上没了 → 是本地删除，留墓碑把删除传出去。
+      //
+      // 墓碑必须「晚于被删掉的那个版本」。对端时钟比本机快时（手机和电脑
+      // 差几秒很常见），只按本机时钟打时间戳会出现：第一次同步对端版本更大、
+      // 不删；等本机在交换里收到对端时钟后再点一次，墓碑才够新（2026-12-05
+      // 用户实测「要点两次才删掉」）。先 receive 那个已知版本再 send，
+      // 墓碑就因果上晚于它，一次就能删。
+      clock.receive(entry.value.hlc);
       nextDeleted[entry.key] = clock.send();
       ticked = true;
     }
@@ -182,18 +218,34 @@ class NotesSync {
       nextDeleted.remove(entry.key);
     }
 
-    // 「彻底删除」的暂存：给每个文件名盖一个版本，写成 purged 记录（1.49）。
+    // 「彻底删除」的暂存：给每个路径盖一个版本，写成 purged 记录。
+    //
+    // 暂存清单里的路径由 NotesStore 写：1.66.3 起是库内相对路径
+    // （`2026/11/x.md`）；旧版本留下的是纯文件名，仍按「同名」处理。
     final nextPurged = <String, Hlc>{...previous.purged};
     final queued = await _takePurgeQueue(root);
-    for (final name in queued) {
-      nextPurged[name] = clock.send();
-      nextDeleted.removeWhere((rel, _) => _nameOf(rel) == name);
-      nextFiles.removeWhere((rel, _) => _nameOf(rel) == name);
+    for (final raw in queued) {
+      final key = safeRelPath(raw);
+      if (key == null) continue; // 不认识的路径直接丢掉，别把危险值带进元信息
+      // 同墓碑：彻底删除的版本也要晚于被删掉的版本，否则对端会当成「你旧了」。
+      final known = _knownVersion(previous, nextFiles, key);
+      if (known != null) clock.receive(known);
+      nextPurged[key] = clock.send();
+      if (key.contains('/')) {
+        nextDeleted.remove(key);
+        nextFiles.remove(key);
+      } else {
+        nextDeleted.removeWhere((rel, _) => _nameOf(rel) == key);
+        nextFiles.removeWhere((rel, _) => _nameOf(rel) == key);
+      }
       ticked = true;
     }
-    // 同名的文件又出现（比如从备份里救回来）→ 撤销彻底的删除记录。
+    // 同一路径的文件又出现（比如从备份里救回来）→ 撤销彻底的删除记录。
+    // 旧格式（纯文件名）继续按同名判断，避免升级后旧记录永远拦着新文件。
     for (final rel in present) {
-      nextPurged.remove(_nameOf(rel));
+      nextPurged.removeWhere(
+        (key, _) => key == rel || (!key.contains('/') && key == _nameOf(rel)),
+      );
     }
 
     final state = NotesSyncState(
@@ -206,22 +258,60 @@ class NotesSync {
     return state;
   }
 
+  /// 这个路径最后一次已知的版本（给墓碑/彻底删除挑一个「更晚」的时间用）。
+  ///
+  /// 新记录按相对路径精确找；旧记录只有文件名，仍按同名兜底。
+  Hlc? _knownVersion(
+    NotesSyncState previous,
+    Map<String, NoteVersion> nextFiles,
+    String key,
+  ) {
+    final direct = nextFiles[key] ?? previous.files[key];
+    if (direct != null) return direct.hlc;
+    for (final entry in previous.files.entries) {
+      if (_nameOf(entry.key) == key) return entry.value.hlc;
+    }
+    return previous.deleted[key];
+  }
+
   /// 读若干路径的字节，用于发给对端。
   ///
-  /// 超过上限或读不到的文件直接跳过（跳过数量由调用方统计）；
+  /// 超过上限、路径不安全或读不到的文件直接跳过，并把原因计数带回去；
   /// 这里不抛异常，免得一个权限问题毁掉整趟同步。
-  Future<List<NoteBlob>> readBlobs(List<String> paths) async {
+  Future<NoteReadResult> readBlobs(List<String> paths) async {
     final root = await _root();
     final state = await readState();
     final out = <NoteBlob>[];
+    var skippedLarge = 0;
+    var skippedUnsafe = 0;
+    var skippedMissing = 0;
     for (final rel in paths) {
       final version = state.files[rel];
-      if (version == null) continue;
-      if (version.size > kMaxSyncFileBytes) continue;
-      final file = File(_absPath(root, rel));
-      if (!await file.exists()) continue;
+      if (version == null) {
+        skippedMissing++;
+        continue;
+      }
+      if (version.size > kMaxSyncFileBytes) {
+        skippedLarge++;
+        continue;
+      }
+      final String abs;
+      try {
+        abs = absPathIn(root, rel);
+      } on NotesUnsafePathException {
+        skippedUnsafe++;
+        continue;
+      }
+      final file = File(abs);
+      if (!await file.exists()) {
+        skippedMissing++;
+        continue;
+      }
       final bytes = await file.readAsBytes();
-      if (bytes.length > kMaxSyncFileBytes) continue;
+      if (bytes.length > kMaxSyncFileBytes) {
+        skippedLarge++;
+        continue;
+      }
       out.add(NoteBlob(
         path: rel,
         hlc: version.hlc,
@@ -229,7 +319,12 @@ class NotesSync {
         bytes: bytes,
       ));
     }
-    return out;
+    return NoteReadResult(
+      blobs: out,
+      skippedLarge: skippedLarge,
+      skippedUnsafe: skippedUnsafe,
+      skippedMissing: skippedMissing,
+    );
   }
 
   /// 落对端的删除与内容。规则：版本大者胜；本机更新的不动。
@@ -253,31 +348,53 @@ class NotesSync {
     var purgedCount = 0;
     var written = 0;
     var skippedOld = 0;
+    var skippedUnsafe = 0;
 
-    // 0. 彻底删除：对端清空过回收站，同名的那篇连正文、素材、回收站副本一起抹掉。
+    // 0. 彻底删除：对端清空过回收站。新记录是库内相对路径，只抹这一篇；
+    // 旧记录只有文件名，仍按「同名」抹（升级兼容），见 NotesSyncState.purged。
     for (final entry in remote.purged.entries) {
-      final name = entry.key;
+      final key = safeRelPath(entry.key);
+      if (key == null) {
+        skippedUnsafe++;
+        continue;
+      }
       final stamp = entry.value;
-      final mine = purged[name];
+      final mine = purged[key];
       if (mine != null && !(stamp > mine)) continue;
-      purgedCount += await _eraseByName(root, name);
-      files.removeWhere((rel, _) => _nameOf(rel) == name);
-      deleted.removeWhere((rel, _) => _nameOf(rel) == name);
-      purged[name] = stamp;
+      purgedCount += await _eraseByPurgeKey(root, key);
+      if (key.contains('/')) {
+        files.remove(key);
+        deleted.remove(key);
+      } else {
+        files.removeWhere((rel, _) => _nameOf(rel) == key);
+        deleted.removeWhere((rel, _) => _nameOf(rel) == key);
+      }
+      purged[key] = stamp;
     }
 
     // 1. 删除：远端墓碑比本机版本新才真的删，且只挪进 .trash，能人工找回。
     for (final entry in remote.deleted.entries) {
-      final rel = entry.key;
+      final rel = safeRelPath(entry.key);
       final tomb = entry.value;
-      if (purged[_nameOf(rel)] != null) continue; // 已经彻底删了，别再进回收站
+      if (rel == null) {
+        skippedUnsafe++;
+        continue;
+      }
+      if (_purgeHits(purged, rel)) continue; // 已经彻底删了，别再进回收站
       final mine = files[rel];
       if (mine != null && !(tomb > mine.hlc)) continue;
       final existingTomb = deleted[rel];
       if (existingTomb != null && existingTomb > tomb) continue;
-      final abs = File(_absPath(root, rel));
-      if (await abs.exists()) {
-        await _moveToTrash(root, rel, abs);
+      final String abs;
+      try {
+        abs = absPathIn(root, rel);
+      } on NotesUnsafePathException {
+        skippedUnsafe++;
+        continue;
+      }
+      final file = File(abs);
+      if (await file.exists()) {
+        await _moveToTrash(root, rel, file);
         deletedCount++;
       }
       files.remove(rel);
@@ -286,27 +403,39 @@ class NotesSync {
 
     // 2. 内容：远端版本更大就覆盖本地。
     for (final blob in blobs) {
-      if (purged[_nameOf(blob.path)] != null) continue; // 别把删掉的拉回来
-      final mine = files[blob.path];
+      final rel = safeRelPath(blob.path);
+      if (rel == null) {
+        skippedUnsafe++;
+        continue;
+      }
+      if (_purgeHits(purged, rel)) continue; // 别把删掉的拉回来
+      final mine = files[rel];
       if (mine != null && mine.hlc > blob.hlc) {
         skippedOld++;
         continue;
       }
       if (mine != null && mine.hlc == blob.hlc && mine.sha == blob.sha) {
-        deleted.remove(blob.path);
+        deleted.remove(rel);
         continue;
       }
-      final target = File(_absPath(root, blob.path));
+      final String targetPath;
+      try {
+        targetPath = absPathIn(root, rel);
+      } on NotesUnsafePathException {
+        skippedUnsafe++;
+        continue;
+      }
+      final target = File(targetPath);
       await target.parent.create(recursive: true);
-      final tmp = File('${target.path}.tmp');
+      final tmp = File('$targetPath.tmp');
       await tmp.writeAsBytes(blob.bytes, flush: true);
       await tmp.rename(target.path);
-      files[blob.path] = NoteVersion(
+      files[rel] = NoteVersion(
         hlc: blob.hlc,
         sha: fnv1a64(blob.bytes),
         size: blob.bytes.length,
       );
-      deleted.remove(blob.path);
+      deleted.remove(rel);
       written++;
     }
 
@@ -321,6 +450,7 @@ class NotesSync {
       deleted: deletedCount,
       purged: purgedCount,
       skippedOld: skippedOld,
+      skippedUnsafe: skippedUnsafe,
     );
   }
 
@@ -437,8 +567,87 @@ class NotesSync {
     return out;
   }
 
-  String _absPath(Directory root, String rel) =>
-      p.normalize(p.join(root.path, rel));
+  /// 这个路径是否被彻底删除记录覆盖：精确路径，或旧格式的纯文件名。
+  bool _purgeHits(Map<String, Hlc> purged, String rel) =>
+      purged.containsKey(rel) || purged.containsKey(_nameOf(rel));
+
+  /// 按 purged 记录的键彻底抹掉：带 `/` 是新格式（只抹这一篇），
+  /// 否则按旧格式的「同名」语义。
+  Future<int> _eraseByPurgeKey(Directory root, String key) async {
+    if (key.contains('/')) return _eraseByRel(root, key);
+    return _eraseByName(root, key);
+  }
+
+  /// 精确抹掉库内 [rel] 这一篇：正文、素材目录，以及回收站桶里的同路径副本。
+  Future<int> _eraseByRel(Directory root, String rel) async {
+    final clean = safeRelPath(rel);
+    if (clean == null) return 0;
+    var articles = 0;
+    final id = idPathOf(clean);
+    final assetsDirName = '$id.assets'.replaceAll('/', p.separator);
+    final targets = <String>[];
+    final assetDirs = <String>[];
+    try {
+      targets.add(absPathIn(root, clean));
+      assetDirs.add(absPathIn(root, '$id.assets'));
+    } on NotesUnsafePathException {
+      return 0;
+    }
+    final trash = Directory(p.join(root.path, '.trash'));
+    if (trash.existsSync()) {
+      for (final entity in trash.listSync(followLinks: false)) {
+        if (entity is! Directory) continue;
+        targets.add(p.join(entity.path, clean.replaceAll('/', p.separator)));
+        assetDirs.add(p.join(entity.path, assetsDirName));
+      }
+    }
+    for (final path in targets) {
+      final file = File(path);
+      try {
+        if (await file.exists()) {
+          await file.delete();
+          if (clean.toLowerCase().endsWith('.md')) articles++;
+        }
+      } on FileSystemException {
+        // 删不掉就跳过：不因为一个文件卡住整趟同步。
+      }
+    }
+    for (final path in assetDirs) {
+      final dir = Directory(path);
+      try {
+        if (await dir.exists()) await dir.delete(recursive: true);
+      } on FileSystemException {
+        // 忽略
+      }
+    }
+    await _pruneTrashDirs(root);
+    return articles;
+  }
+
+  /// 回收站里删过东西之后，把空掉的桶目录收掉。
+  Future<void> _pruneTrashDirs(Directory root) async {
+    final trash = Directory(p.join(root.path, '.trash'));
+    if (!trash.existsSync()) return;
+    for (final child in trash.listSync(followLinks: false)) {
+      if (child is! Directory) continue;
+      await _pruneEmptyDirs(child, trash);
+    }
+  }
+
+  Future<void> _pruneEmptyDirs(Directory dir, Directory stopAt) async {
+    try {
+      if (!await dir.exists()) return;
+      if (dir.listSync(followLinks: false).isNotEmpty) return;
+      if (p.equals(dir.path, stopAt.path)) return;
+      final parent = dir.parent;
+      await dir.delete();
+      if (!p.equals(parent.path, stopAt.path)) {
+        await _pruneEmptyDirs(parent, stopAt);
+      }
+    } on FileSystemException {
+      // 空目录收不掉不影响功能。
+    }
+  }
 
   /// 远端把它删了：移到 `.trash/<时间戳>/` 下，和本机删除一样能找回。
   Future<void> _moveToTrash(Directory root, String rel, File file) async {
