@@ -277,6 +277,55 @@ void main() {
     expect(remote.wantFrom(state), isEmpty, reason: '对端的彻底删除同样拦住拉取');
   });
 
+  test('墓碑比内容旧时不再拦：彻底删除后重新导入的同名笔记能被拉回来（1.66.5）',
+      () async {
+    final sync = makeSync();
+    final old = Hlc(DateTime.now().millisecondsSinceEpoch - 3600000, 0, 'devA');
+    File(p.join(root.path, kSyncStateFileName)).writeAsStringSync(jsonEncode({
+      'files': <String, Object?>{},
+      'deleted': <String, Object?>{},
+      'purged': {'导入/日记/a.md': old.toJson()},
+    }));
+    final blob = NoteBlob(
+      path: '导入/日记/a.md',
+      hlc: Hlc(old.ms + 1000, 0, 'devB'),
+      sha: 'x',
+      bytes: utf8.encode('# a'),
+    );
+
+    final report = await sync.apply(const NotesSyncState(), [blob]);
+
+    expect(report.written, 1);
+    expect(report.skippedOld, 0);
+    expect(File(p.join(root.path, '导入/日记/a.md')).readAsStringSync(), '# a');
+    expect(
+      (await sync.readState()).purged.containsKey('导入/日记/a.md'),
+      isFalse,
+      reason: '内容比墓碑新，撤销彻底删除',
+    );
+  });
+
+  test('墓碑更新时仍然拦住内容（1.66.5）', () async {
+    final sync = makeSync();
+    final purge = Hlc(DateTime.now().millisecondsSinceEpoch, 0, 'devA');
+    File(p.join(root.path, kSyncStateFileName)).writeAsStringSync(jsonEncode({
+      'files': <String, Object?>{},
+      'deleted': <String, Object?>{},
+      'purged': {'导入/日记/b.md': purge.toJson()},
+    }));
+    final blob = NoteBlob(
+      path: '导入/日记/b.md',
+      hlc: Hlc(purge.ms - 1000, 0, 'devB'),
+      sha: 'x',
+      bytes: utf8.encode('# b'),
+    );
+
+    final report = await sync.apply(const NotesSyncState(), [blob]);
+
+    expect(report.written, 0);
+    expect(File(p.join(root.path, '导入/日记/b.md')).existsSync(), isFalse);
+  });
+
   test('超过上限的文件不读出来，并计入 skippedLarge（1.66.3）', () async {
     write('big.md', 'x');
     final hlc = Hlc(100, 0, 'devA');
@@ -329,7 +378,7 @@ void main() {
 
     final report = await sync.apply(
       NotesSyncState(
-        purged: {'A/2026-11-24 0200 同名.md': Hlc(100, 0, 'devB')},
+        purged: {'A/2026-11-24 0200 同名.md': clock.send()},
       ),
       const [],
     );
@@ -385,5 +434,103 @@ void main() {
     final state = await sync.scan();
     expect(state.deleted.containsKey('2026/11/a.md'), isTrue);
     expect(state.deleted.containsKey('2026/11/b.md'), isTrue);
+  });
+
+  test('1.66.4 对端删除落盘之后才发 changes（界面刷新不再早于删除）', () async {
+    write('2026/11/x.md', '# x');
+    final sync = makeSync();
+    await sync.scan();
+
+    final events = <void>[];
+    final sub = sync.changes.listen(events.add);
+    addTearDown(sub.cancel);
+    addTearDown(sync.dispose);
+
+    // 对端墓碑比本机版本新 → 真的挪进回收站。
+    final tomb = clock.send();
+    final report = await sync
+        .apply(NotesSyncState(deleted: {'2026/11/x.md': tomb}), const []);
+    await Future<void>.delayed(Duration.zero);
+
+    expect(report.deleted, 1);
+    expect(File(p.join(root.path, '2026/11/x.md')).existsSync(), isFalse);
+    expect(events.length, 1);
+
+    // 没有实际改动的 apply 不发事件（不会引起界面无谓刷新）。
+    await sync.apply(const NotesSyncState(), const []);
+    await Future<void>.delayed(Duration.zero);
+    expect(events.length, 1);
+  });
+
+  test('1.66.4 一次推来大批彻底删除：整批擦除，回收站副本也清掉', () async {
+    const count = 40;
+    final rels = <String>[];
+    for (var i = 0; i < count; i++) {
+      final rel = '导入/批量/${i.toString().padLeft(3, '0')}.md';
+      final id = rel.substring(0, rel.length - 3);
+      write(rel, '# 第 $i 篇');
+      write('$id.assets/p.png', 'PNG$i');
+      // 回收站里再放一份同路径副本：模拟以前删过、还没彻底删的。
+      write('.trash/2026-12-05 1200 -$i/$rel', '# 第 $i 篇');
+      rels.add(rel);
+    }
+    final sync = makeSync();
+    await sync.scan();
+
+    final purged = <String, Hlc>{};
+    for (final rel in rels) {
+      purged[rel] = clock.send();
+    }
+    final report = await sync.apply(NotesSyncState(purged: purged), const []);
+
+    expect(report.purged, greaterThanOrEqualTo(count));
+    for (final rel in rels) {
+      final id = rel.substring(0, rel.length - 3);
+      expect(File(p.join(root.path, rel)).existsSync(), isFalse);
+      expect(Directory(p.join(root.path, '$id.assets')).existsSync(), isFalse);
+    }
+    // 桶里的同路径副本也删掉（只留下被收空的目录）。
+    final trash = Directory(p.join(root.path, '.trash'));
+    if (trash.existsSync()) {
+      expect(trash.listSync(recursive: true).whereType<File>(), isEmpty);
+    }
+  });
+
+  test('1.66.5 对端回传的彻底删除，不会抹掉删除之后新建的同路径笔记', () async {
+    // 场景：很久以前清空过回收站；后来同一个路径又被导入/新建了一篇。
+    // 对端把自己的 purged 原样回传时，不能把新笔记当成要彻底删除的东西。
+    final file = write('2026/11/重新写.md', '# 重新写\n\n新内容');
+    final sync = makeSync();
+    final state = await sync.scan();
+    final version = state.files['2026/11/重新写.md']!.hlc;
+
+    final old = Hlc(version.ms - 3600000, 0, 'phone');
+    final report = await sync.apply(
+      NotesSyncState(purged: {'2026/11/重新写.md': old}),
+      const [],
+    );
+
+    expect(report.purged, 0);
+    expect(file.existsSync(), isTrue);
+    final after = await sync.scan();
+    expect(after.files.containsKey('2026/11/重新写.md'), isTrue);
+    expect(after.purged.containsKey('2026/11/重新写.md'), isFalse,
+        reason: '本机有更新的文件，旧的彻底删除记录应该被撤销');
+  });
+
+  test('1.66.5 彻底删除比本地版本新时仍然擦除', () async {
+    final file = write('2026/11/旧.md', '# 旧');
+    final sync = makeSync();
+    final state = await sync.scan();
+    final version = state.files['2026/11/旧.md']!.hlc;
+
+    final newer = Hlc(version.ms + 5000, version.c + 1, 'phone');
+    final report = await sync.apply(
+      NotesSyncState(purged: {'2026/11/旧.md': newer}),
+      const [],
+    );
+
+    expect(report.purged, greaterThanOrEqualTo(1));
+    expect(file.existsSync(), isFalse);
   });
 }

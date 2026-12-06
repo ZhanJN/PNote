@@ -7,6 +7,8 @@
 /// 纯 Dart，不 import Flutter（和 merge.dart 同一条规矩）。
 library;
 
+import 'dart:async';
+
 import 'package:pnote/sync/hlc.dart';
 
 /// 一篇文章或一个附件，连同它的版本与内容。内容是原始字节：
@@ -214,6 +216,7 @@ class NotesChannel {
     required this.read,
     required this.apply,
     required this.persistClock,
+    this.changes,
   });
 
   final Future<NotesSyncState> Function() describe;
@@ -222,4 +225,10 @@ class NotesChannel {
           NotesSyncState remote, List<NoteBlob> blobs)
       apply;
   final Future<void> Function() persistClock;
+
+  /// 笔记被对端改动（写入 / 删除 / 彻底删除）之后发出一次。
+  ///
+  /// 1.66.4：监听方接受推送时，`_onRemoteState` 会在本地落盘**之前**通知界面
+  /// 刷新，结果列表还是旧的；界面要等这个流（apply 完成之后才发）再刷新一次。
+  final Stream<void>? changes;
 }

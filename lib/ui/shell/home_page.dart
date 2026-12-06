@@ -60,6 +60,7 @@ class _HomePageState extends State<HomePage>
   NoteTransferProgress? _noteProgress;
   StreamSubscription<List<Peer>>? _peerSub;
   StreamSubscription<SyncApplied>? _appliedSub;
+  StreamSubscription<void>? _notesChangesSub;
 
   @override
   void initState() {
@@ -90,6 +91,11 @@ class _HomePageState extends State<HomePage>
         await _notesKey.currentState?.reload();
         _toast('「${applied.peerName}」推来了改动：${applied.stats}');
       });
+      // 1.66.4：接受推送时 applied 早于笔记落盘，这里在真正落盘后再刷一次，
+      // 否则对端删掉的笔记仍留在列表里，要再点一次同步才消失。
+      _notesChangesSub = sync.notesChanges.listen((_) async {
+        await _notesKey.currentState?.reload();
+      });
     }
   }
 
@@ -97,6 +103,7 @@ class _HomePageState extends State<HomePage>
   void dispose() {
     _peerSub?.cancel();
     _appliedSub?.cancel();
+    _notesChangesSub?.cancel();
     _tabs.removeListener(_onTabChanged);
     _tabs.dispose();
     super.dispose();

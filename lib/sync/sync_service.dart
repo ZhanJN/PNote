@@ -100,6 +100,9 @@ class SyncService {
   /// 别人拨号过来、合并完成时推一次。
   Stream<SyncApplied> get applied => _applied.stream;
 
+  /// 对端的笔记真正落盘之后推一次（比 [applied] 晚，界面按这个刷新才看到删除）。
+  Stream<void> get notesChanges => notes?.changes ?? const Stream<void>.empty();
+
   /// 当前能看见的对端列表（变化时推一次）。
   Stream<List<Peer>> get peerChanges => _peers.stream;
 
